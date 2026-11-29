@@ -187,6 +187,7 @@
 | `DRAWING_RECORD_COMPOSED` | `false` | `core/drawing_record.py`, `core/contract_finalize.py`, `core/document_parts.py` |
 | `DRAWING_VALUE_VIEW_LINKS` | `false` | `core/providers/drawing_views.py`, `core/drawing_processor.py` |
 | `DRAWING_DIMENSION_LINKS`, `DRAWING_DIMENSION_LINKS_MAX` | `false`, `60` | `core/providers/dimension_links.py` (`apply`, `vector_link`, `validate_vlm`), `core/drawing_processor.py` (`_dimension_links`, `_vector_geometry`), вызов модели — `core/providers/qwen_client.py::read_dimension_links` |
+| `DRAWING_LINK_ZONES_BY_CELLS`, `DRAWING_LINK_STAMP_MAX_HEIGHT` | `false`, `0.3` | `core/providers/dimension_links.py` (`forbidden_regions`, `_cell_zones`, `linkable`) |
 | `DRAWING_DIMENSION_GEOMETRY` | `false` | `core/providers/dimension_geometry.py` (`apply`), `core/drawing_processor.py` (`_process` → `_dimension_geometry`; учёт — `build_fragment`) |
 | `DRAWING_FIELD_PLACEMENT_V2` | `false` | `core/drawing_processor.py` (`_process`, `_enrich_fragments`), `core/providers/field_placement.py` |
 | `DRAWING_DIAGNOSTICS_NOT_INDEXED` | `false` | `core/contract_finalize.py` |

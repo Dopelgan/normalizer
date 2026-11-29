@@ -821,17 +821,78 @@ def linkable(item: Dict[str, Any], forbidden: Sequence[Sequence[float]] = ()) ->
     box = _field_box(item)
     if box is None:
         return False
+    from core.config import settings
+
+    if settings.DRAWING_LINK_ZONES_BY_CELLS:
+        # Зоны — ячейки: величина в зоне, если её надпись почти целиком
+        # внутри одной ячейки. Надпись размера поверх ложной сетки режут
+        # линии этой сетки, и целиком в ячейку она не помещается.
+        return not any(len(region) == 4 and _inside_share(box, region) >= _CELL_SHARE
+                       for region in forbidden)
     centre = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
     return not any(len(region) == 4 and region[0] <= centre[0] <= region[2] and region[1] <= centre[1] <= region[3]
                    for region in forbidden)
 
 
+# Доля площади надписи внутри ячейки, с которой надпись считается значением ячейки.
+_CELL_SHARE = 0.7
+
+
+def _inside_share(box: Sequence[float], zone: Sequence[float]) -> float:
+    area = _area(box)
+    return _overlap(box, zone) / area if area > 0 else 0.0
+
+
 def forbidden_regions(layout) -> List[List[float]]:
-    """Рамки штампа, таблиц и боковых граф листа в долях."""
+    """
+    Рамки штампа, таблиц и боковых граф листа в долях. С
+    DRAWING_LINK_ZONES_BY_CELLS — ячейки их сеток (`_cell_zones`).
+    """
+    from core.config import settings
+
+    if settings.DRAWING_LINK_ZONES_BY_CELLS:
+        return _cell_zones(layout)
     out: List[List[float]] = []
     for region in getattr(layout, "regions", None) or ():
         if getattr(region, "kind", "") in _NOT_ON_PART and len(getattr(region, "bbox", ()) or ()) == 4:
             out.append([float(c) for c in region.bbox])
+    return out
+
+
+def _cell_zones(layout) -> List[List[float]]:
+    """
+    Запретные зоны по ячейкам. Рамка области «таблица» бывает ложной:
+    размерные, выносные линии и штриховка пересекаются и дают сетку поверх
+    вида, и вся проекция с размерами объявлялась таблицей. Значение
+    настоящей таблицы лежит в её ячейке, а размер на виде — нет: центр его
+    надписи попадает в «ячейку» ложной сетки только случайно, и ячейки
+    такой сетки крупные и редкие. Поэтому запрещены ячейки, а не рамка.
+    Область без ячеек запрещается рамкой, как раньше.
+
+    Штамп выше DRAWING_LINK_STAMP_MAX_HEIGHT листа — не штамп ЕСКД
+    (185×55 мм): сетка захватила и вид над ним. Вместо него — область
+    штампа по ГОСТ от рамки листа, а без рамки зона штампа не ставится.
+    """
+    from core.config import settings
+    from core.providers import drawing_vision
+
+    limit = float(settings.DRAWING_LINK_STAMP_MAX_HEIGHT)
+    out: List[List[float]] = []
+    for region in getattr(layout, "regions", None) or ():
+        kind = getattr(region, "kind", "")
+        bbox = getattr(region, "bbox", ()) or ()
+        if kind not in _NOT_ON_PART or len(bbox) != 4:
+            continue
+        if kind == "title_block" and bbox[3] - bbox[1] > limit:
+            stamp = drawing_vision.stamp_bbox(layout)
+            if stamp:
+                out.append([float(c) for c in stamp])
+            continue
+        cells = getattr(region, "cells", None) or []
+        if cells:
+            out.extend([float(c) for c in cell] for cell in cells if len(cell) == 4)
+        else:
+            out.append([float(c) for c in bbox])
     return out
 
 
