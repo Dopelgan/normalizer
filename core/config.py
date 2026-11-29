@@ -470,6 +470,14 @@ class Settings(BaseSettings):
     # сжатому до QWEN_SHEET_MAX_SIDE; 0 — по всему листу, как раньше
     # (core/providers/dimension_links.py `_ask_rows_cropped`).
     DRAWING_DIMENSION_LINKS_CROPS_GRID: int = 0
+    # Связь размера ставится, только если модель подтвердила её второй проверкой
+    # на вырезке «надпись — предложенная цель» (да/нет). Значение — сколько
+    # разных предложений собрать до проверки: 1 — по всему листу, 2 — ещё по
+    # частям 2×2, 3 — ещё 3×3; 0 — без проверки, как раньше. Не больше
+    # DRAWING_DIMENSION_LINKS_VERIFY_MAX вызовов проверки на лист
+    # (core/providers/dimension_links.py `_verified_links`).
+    DRAWING_DIMENSION_LINKS_VERIFY: int = 0
+    DRAWING_DIMENSION_LINKS_VERIFY_MAX: int = 120
     # Зоны, где величина не связывается с деталью (штамп, таблицы, боковые
     # графы), — по ячейкам сетки, а не по рамке области (DRAWING_LINK_ZONES_BY_CELLS).
     # Сетка таблицы находится по пересечениям линий, и размерные и выносные

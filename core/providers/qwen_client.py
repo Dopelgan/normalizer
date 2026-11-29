@@ -1522,6 +1522,22 @@ class QwenVisionClient:
             logger.error("Модель вернула не-JSON (%d символов): %.200s", len(answer[0]), answer[0])
         return data
 
+    def verify_dimension_link(self, image, prompt: str) -> Optional[bool]:
+        """
+        Вырезка «надпись — предложенная цель» (DRAWING_DIMENSION_LINKS_VERIFY) ->
+        True («да»), False («нет») или None (нет ответа или он не разобран).
+        """
+        if not self.available:
+            return None
+        answer = self._ask_text(image, prompt, settings.QWEN_REGION_MAX_SIDE, max_tokens=24)
+        if answer is None:
+            return None
+        text = answer[0].lower()
+        match = re.search(r'"answer"\s*:\s*"(да|нет)"', text)
+        word = match.group(1) if match else ("да" if "да" in text and "нет" not in text
+                                             else "нет" if "нет" in text and "да" not in text else None)
+        return None if word is None else word == "да"
+
     def transcribe(self, image) -> Optional[List[str]]:
         """Весь текст листа строками: штамп, графы, примечания, таблицы."""
         data = self._ask(
