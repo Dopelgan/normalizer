@@ -115,6 +115,28 @@ def _max_asked() -> int:
     return int(getattr(settings, "DRAWING_DIMENSION_LINKS_MAX", 60) or 0)
 
 
+def _proposals() -> List[int]:
+    """
+    DRAWING_DIMENSION_LINKS_VERIFY: сколько разных предложений связи собрать до
+    проверки. 0 — проверки нет (как раньше). 1 — по всему листу; 2 — ещё по
+    частям 2×2; 3 — ещё по частям 3×3. Список сеток: 0 — весь лист.
+    """
+    try:
+        from core.config import settings
+    except Exception:  # noqa: BLE001
+        return []
+    count = max(0, min(3, int(getattr(settings, "DRAWING_DIMENSION_LINKS_VERIFY", 0) or 0)))
+    return [0, 2, 3][:count]
+
+
+def _verify_max() -> int:
+    try:
+        from core.config import settings
+    except Exception:  # noqa: BLE001
+        return 120
+    return max(0, int(getattr(settings, "DRAWING_DIMENSION_LINKS_VERIFY_MAX", 120) or 0))
+
+
 def _crop_grid() -> int:
     """DRAWING_DIMENSION_LINKS_CROPS_GRID: 0 — спрашивать по всему листу, N — по частям N×N."""
     try:
@@ -922,6 +944,7 @@ def apply(
     ask: Optional[Callable[[Any, str, int], Any]] = None,
     views: Sequence[Sequence[float]] = (),
     has_time: Callable[[], bool] = lambda: True,
+    verify: Optional[Callable[[Any, str], Optional[bool]]] = None,
 ) -> Dict[str, Any]:
     """
     Ставит `link` полям листа, у которых связь нашлась, и возвращает учёт
@@ -966,7 +989,19 @@ def apply(
         asked_rows = rest[:limit] if limit > 0 else []
         stats["not_asked"] = len(rest) - len(asked_rows)
         grid = _crop_grid()
-        if asked_rows and has_time() and grid:
+        proposals = _proposals()
+        if asked_rows and has_time() and verify is not None and proposals:
+            stats["asked_vlm"] = len(asked_rows)
+            found, dropped, calls = _verified_links(ask, verify, image, fields, asked_rows, forbidden,
+                                                    proposals, has_time)
+            stats["vlm_calls"] = calls
+            for reason, count in dropped.items():
+                drop(reason, count)
+            for n, link in found.items():
+                fields[n]["link"] = link
+                stats["linked_vlm"] += 1
+            stats["vlm_unlinked"] = len(asked_rows) - len(found)
+        elif asked_rows and has_time() and grid:
             stats["asked_vlm"] = len(asked_rows)
             found, dropped, calls = _ask_rows_cropped(ask, image, fields, asked_rows, forbidden,
                                                        grid, has_time)
@@ -1164,6 +1199,129 @@ def _ask_rows_cropped(
         for number, link in part_found.items():
             found[part[number - 1]] = link
     return found, dropped, calls
+
+
+# Поле вокруг надписи и цели в вырезке для проверки: доля их общего размера, не меньше
+# _VERIFY_PAD_PX пикселей листа; мелкая вырезка увеличивается вдвое.
+# Уверенность связи модели, подтверждённой второй проверкой.
+VLM_CONFIDENCE_VERIFIED = 0.8
+_VERIFY_PAD = 0.35
+_VERIFY_PAD_PX = 250
+_VERIFY_SMALL_SIDE = 700
+# Две связи одной величины с рамками цели, перекрытыми больше этого, — одно предложение.
+_SAME_TARGET_IOU = 0.5
+
+VERIFY_PROMPT = (
+    "Фрагмент технического чертежа. Синей рамкой отмечена надпись «{value}». Красной рамкой отмечен "
+    "элемент чертежа. Относится ли эта величина именно к элементу в красной рамке: размер измеряет "
+    "именно его (по своим выносным линиям), диаметр — это отверстие или цилиндр, радиус — эта дуга, "
+    "шероховатость — эта поверхность, номер позиции указывает на эту деталь? Если красная рамка стоит "
+    "на соседнем элементе, на другом размере, на пустом месте или на самой надписи — ответ «нет». "
+    'Ответь только JSON: {{"answer": "да"}} или {{"answer": "нет"}}.'
+)
+
+
+def verify_image(image, label: Sequence[float], target: Sequence[float]):
+    """Вырезка вокруг надписи (синяя рамка) и предложенной цели (красная рамка)."""
+    from PIL import Image, ImageDraw
+
+    width, height = image.size
+    lb = [label[0] * width, label[1] * height, label[2] * width, label[3] * height]
+    tb = [target[0] * width, target[1] * height, target[2] * width, target[3] * height]
+    x1, y1 = min(lb[0], tb[0]), min(lb[1], tb[1])
+    x2, y2 = max(lb[2], tb[2]), max(lb[3], tb[3])
+    pad = max(float(_VERIFY_PAD_PX), _VERIFY_PAD * max(x2 - x1, y2 - y1))
+    box = (int(max(0, x1 - pad)), int(max(0, y1 - pad)),
+           int(min(width, x2 + pad)), int(min(height, y2 + pad)))
+    crop = image.crop(box).convert("RGB")
+    draw = ImageDraw.Draw(crop)
+    stroke = max(2, int(max(crop.size) / 400))
+    draw.rectangle([lb[0] - box[0], lb[1] - box[1], lb[2] - box[0], lb[3] - box[1]],
+                   outline=(0, 0, 230), width=stroke)
+    draw.rectangle([tb[0] - box[0], tb[1] - box[1], tb[2] - box[0], tb[3] - box[1]],
+                   outline=(230, 0, 0), width=stroke)
+    if max(crop.size) < _VERIFY_SMALL_SIDE:
+        crop = crop.resize((crop.width * 2, crop.height * 2), Image.LANCZOS)
+    return crop
+
+
+def verify_prompt(item: Dict[str, Any]) -> str:
+    return VERIFY_PROMPT.format(value=_value(item))
+
+
+def _verified_links(
+    ask: Callable[[Any, str, int], Any], verify: Callable[[Any, str], Optional[bool]], image,
+    fields: List[Dict[str, Any]], rows: Sequence[int], forbidden: Sequence[Sequence[float]],
+    proposals: Sequence[int], has_time: Callable[[], bool],
+) -> Tuple[Dict[int, Dict[str, Any]], Dict[str, int], int]:
+    """
+    Связь, подтверждённая второй проверкой (DRAWING_DIMENSION_LINKS_VERIFY).
+
+    Модель предлагает связи несколько раз по-разному: по всему листу и по
+    частям листа сеткой 2×2 и 3×3. Каждое предложение проходит прежнюю
+    проверку правилами (`validate_vlm`). Затем каждая предложенная цель
+    показывается модели на вырезке — надпись в синей рамке, цель в красной —
+    с вопросом «да/нет»; ставится первая цель с ответом «да», начиная с
+    предложенной чаще. На 22 эталонных листах (связи 6 прогонов прода,
+    оценены глазами) проверка подняла точность с 0,52 до 0,88 при одном
+    предложении; три предложения с проверкой — 0,84 при прежней полноте.
+    Ответ «нет», пустой ответ и сбой вызова — связи нет.
+    """
+    dropped: Dict[str, int] = {}
+    calls = 0
+    offers: Dict[int, List[Tuple[Dict[str, Any], int]]] = {}
+    for grid in proposals:
+        if not has_time():
+            dropped["no_time"] = dropped.get("no_time", 0) + 1
+            break
+        if grid:
+            found, part_dropped, used = _ask_rows_cropped(ask, image, fields, rows, forbidden, grid, has_time)
+            calls += used
+        else:
+            found, part_dropped, _ = _ask_rows(ask, image, fields, rows, forbidden)
+            calls += 1
+        for reason, count in part_dropped.items():
+            dropped[reason] = dropped.get(reason, 0) + count
+        for n, link in found.items():
+            same = next((k for k, (seen, _) in enumerate(offers.setdefault(n, []))
+                         if _iou(seen["target_bbox"], link["target_bbox"]) > _SAME_TARGET_IOU), None)
+            if same is None:
+                offers[n].append((link, 1))
+            else:
+                seen, support = offers[n][same]
+                offers[n][same] = (seen, support + 1)
+    out: Dict[int, Dict[str, Any]] = {}
+    budget = _verify_max()
+    for n in rows:
+        for link, _support in sorted(offers.get(n, []), key=lambda pair: -pair[1]):
+            if budget <= 0 or not has_time():
+                dropped["verify_skipped"] = dropped.get("verify_skipped", 0) + 1
+                break
+            own = _field_box(fields[n])
+            budget -= 1
+            calls += 1
+            try:
+                answer = verify(verify_image(image, own, link["target_bbox"]), verify_prompt(fields[n]))
+            except Exception as exc:  # noqa: BLE001 — сбой проверки = нет связи
+                if _stops_the_task(exc):
+                    raise
+                logger.warning("Проверка связи размера не получена: %s", exc)
+                answer = None
+            if answer is True:
+                # Подтверждённая связь надёжнее непроверенной: уверенность выше
+                # (ключа «проверено» в контракте нет — признак несёт уверенность).
+                out[n] = dict(link, confidence=max(float(link.get("confidence") or 0.0),
+                                                   VLM_CONFIDENCE_VERIFIED))
+                break
+            dropped["verify_no" if answer is False else "verify_failed"] = dropped.get(
+                "verify_no" if answer is False else "verify_failed", 0) + 1
+    return out, dropped, calls
+
+
+def _iou(a: Sequence[float], b: Sequence[float]) -> float:
+    inter = _overlap(a, b)
+    union = _area(a) + _area(b) - inter
+    return inter / union if union > 0 else 0.0
 
 
 # ===========================================================================

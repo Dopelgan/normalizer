@@ -903,6 +903,7 @@ class DrawingProcessor:
                 geometry=geometry,
                 ask=self.qwen.read_dimension_links if self.qwen.available else None,
                 views=views, has_time=has_time,
+                verify=getattr(self.qwen, "verify_dimension_link", None) if self.qwen.available else None,
             )
         except (SoftTimeLimitExceeded, deadline.Cancelled):
             raise
