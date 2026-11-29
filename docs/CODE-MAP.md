@@ -97,6 +97,7 @@
 | Разметка листа геометрией | `core/drawing_processor.py` | `_sheet_drawings` (645) |
 | Проходы листа (лист, текст, штамп, таблицы) и их сведение | `core/drawing_processor.py` | `_process`: проходы — замыкания `sheet_pass`, `transcribe_pass`, `region_pass`, исполнитель — `_Passes` (`DRAWING_PASSES_PARALLEL`) |
 | Проход «перепиши лист целиком» | `core/drawing_processor.py` | `_transcribe` (768) → `core/providers/qwen_client.py` |
+| Проход по областям надписей | `core/drawing_processor.py` | `_read_regions` (параллельно с «весь текст листа») → `core/providers/text_regions.py` `regions` (детектор PP-OCR, ONNX) → `qwen_client.read_regions` |
 | Проход по штампу | `core/drawing_processor.py` | `_read_title_block` (803), `_read_title_block_fields` (846); канонические метки — `core/providers/title_block.py` `LABELS` |
 | Проход по боковым графам | `core/drawing_processor.py` | `_read_side_column` (911) |
 | Проход по таблицам листа | `core/drawing_processor.py` | `_read_table` (928) |
@@ -175,6 +176,7 @@
 | `DRAWING_IMAGE_FULL_READ` | `false` | `core/drawing_processor.py`, `core/drawing_quality.py`, `core/ladder/drawing_route.py` |
 | `DRAWING_PDF_FULL_READ` | `false` | `core/drawing_processor.py`, `core/drawing_quality.py` |
 | `DRAWING_TRANSCRIBE_TILES` | `false` | `core/providers/qwen_client.py`, `core/drawing_processor.py`, `core/drawing_quality.py` |
+| `DRAWING_REGION_CROPS` (+ `_DET_MODEL`, `_CROPS_MAX`, `_CROPS_PARALLEL`, `_MAX_SIDE`, `_MARGIN`) | `false` | `core/providers/text_regions.py`, `core/providers/qwen_client.py` (`read_regions`), `core/drawing_processor.py` (`_read_regions`) |
 | `DRAWING_TRANSCRIPT_FIXES_OCR` | `false` | `core/drawing_transcript.py`, `core/drawing_processor.py`, `core/drawing_stale_sources.py` |
 | `DRAWING_SUPPRESS_STALE_ON_FULL_READ` | `false` | `core/drawing_processor.py`, `core/drawing_stale_sources.py` |
 | `DRAWING_UNMEASURED_NOT_PARTIAL` | `false` | `core/drawing_quality.py` |

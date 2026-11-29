@@ -311,6 +311,22 @@ class Settings(BaseSettings):
     DRAWING_TRANSCRIBE_TILE_DEPTH: int = 2
     # Сколько частей листа читается одновременно (vLLM --max-num-seqs 16).
     DRAWING_TRANSCRIBE_TILE_PARALLEL: int = 4
+    # Проход по областям надписей (DRAWING_REGION_CROPS): после «весь текст
+    # листа» готовый детектор строк (PP-OCR det, ONNX) находит надписи,
+    # соседние строки склеиваются в области не больше REGION_MAX_SIDE px, и
+    # модель читает каждую вырезку отдельно. На целом листе модель пропускает
+    # мелкие выноски, позиции и примечания; на вырезке читает их. Строки
+    # областей сливаются со строками листа без повторов. Не больше
+    # REGION_CROPS_MAX областей на лист, по REGION_CROPS_PARALLEL сразу.
+    # Нет модели детектора или onnxruntime — проход пропускается с ошибкой в
+    # логе, разбор не падает (core/providers/text_regions.py). По умолчанию
+    # выключено.
+    DRAWING_REGION_CROPS: bool = False
+    DRAWING_REGION_DET_MODEL: str = "/models/text-det/PP-OCRv6_det_small.onnx"
+    DRAWING_REGION_CROPS_MAX: int = 80
+    DRAWING_REGION_CROPS_PARALLEL: int = 4
+    DRAWING_REGION_MAX_SIDE: int = 700
+    DRAWING_REGION_MARGIN: int = 12
     # Проход «лист целиком» (надписи с их местами) считает ответы по общему
     # потолку QWEN_MAX_TOKENS = 4096. На плотном листе список annotations в
     # него не влезает: ответ обрывается, спасаются только дописанные надписи,

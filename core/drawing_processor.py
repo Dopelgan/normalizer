@@ -73,7 +73,8 @@ from core.config import settings
 from core.models.contract import Content, DrawingField, Fragment, Position, Provenance
 from core.providers import (
     block_cleanup, dimension_fidelity, disputed_reread, drawing_text, drawing_vision, field_placement, gpu_gate,
-    native_tiles, raster_drawing, reading_reconcile, sense_rules, title_block, unplaced_cleanup,
+    native_tiles, raster_drawing, reading_reconcile, sense_rules, text_regions, title_block,
+    unplaced_cleanup,
     vector_drawing,
 )
 from core.providers.qwen_client import (
@@ -435,6 +436,12 @@ class DrawingProcessor:
             )
             return lines, own_payload, own_missing
 
+        def crops_pass():
+            # Проход по областям надписей (DRAWING_REGION_CROPS): строки
+            # вырезок, число областей и непрочитанных. Идёт параллельно с
+            # «весь текст листа», сливается с ним после.
+            return self._read_regions(layout.image, sheet, budget_started)
+
         def region_pass(region):
             # Срок проверяется, когда проход начинается, а не когда встал в
             # очередь: как и в цикле по очереди.
@@ -473,6 +480,12 @@ class DrawingProcessor:
         try:
             sheet_job = None if text_only else passes.add(sheet_pass)
             transcribe_job = passes.add(transcribe_pass) if transcribe else None
+            # Только целый лист: вырезки видов MinerU и картинки идут через
+            # process без transcribe, и проход по ним множил бы вызовы модели.
+            crops_job = (
+                passes.add(crops_pass)
+                if settings.DRAWING_REGION_CROPS and transcribe and not text_only else None
+            )
             region_jobs = [passes.add(lambda region=region: region_pass(region)) for region in regions]
 
             reading = None
@@ -485,6 +498,8 @@ class DrawingProcessor:
                 lines, own_payload, own_missing = transcribe_job.result()
                 payload.update(own_payload)
                 missing_regions.extend(own_missing)
+            if crops_job is not None:
+                lines = self._merge_regions(lines, crops_job.result(), payload)
             if lines:
                 payload["transcript_lines"] = lines
             if reading is not None and settings.DRAWING_SHEET_GUARDED:
@@ -1980,6 +1995,51 @@ class DrawingProcessor:
                 for box, reason in transcript.failed
             )
         return self._fidelity(transcript.lines)
+
+    def _read_regions(self, image, sheet, budget_started) -> Optional[Dict[str, Any]]:
+        """
+        Проход по областям надписей (DRAWING_REGION_CROPS): детектор строк
+        находит надписи, модель читает каждую вырезку. Сбой прохода лист не
+        теряет: `None`, и лист остаётся со строками «весь текст листа».
+        """
+        if self._out_of_time(budget_started):
+            return None
+        pass_started = time.monotonic()
+        try:
+            boxes = text_regions.regions(image)
+            if not boxes:
+                return None
+            budget = settings.DRAWING_TIME_BUDGET
+            # Запас на штамп и таблицы листа, как у дочитывания листа частями.
+            until = budget_started + budget - settings.DRAWING_SHEET_TILE_RESERVE if budget else None
+            parts, unread = self.qwen.read_regions(image, boxes, until=until)
+        except (SoftTimeLimitExceeded, deadline.Cancelled):
+            raise
+        except Exception as exc:  # noqa: BLE001 — дополнительный проход не должен терять лист
+            logger.error("Проход по областям надписей упал, лист остаётся без него: %s", exc)
+            return None
+        parts = [self._fidelity(part) or [] for part in parts]
+        self._log_pass(
+            sheet, "области надписей", pass_started,
+            "областей %d, не прочитано %d" % (len(boxes), unread),
+        )
+        return {"parts": parts, "regions": len(boxes), "unread": unread}
+
+    @staticmethod
+    def _merge_regions(lines, crops, payload) -> Optional[List[str]]:
+        """
+        Строки областей сливаются со строками листа без повторов. Непрочитанные
+        области лист неполным не делают: проход дополнительный, их число
+        только пишется в `region_crops.unread`.
+        """
+        if not crops:
+            return lines
+        merged = qwen_client.merge_lines([lines or []] + crops["parts"])
+        added = len(merged) - len(lines or [])
+        payload["region_crops"] = {
+            "regions": crops["regions"], "unread": crops["unread"], "added_lines": added,
+        }
+        return merged or lines
 
     @staticmethod
     def _fidelity(lines: Optional[List[str]]) -> Optional[List[str]]:

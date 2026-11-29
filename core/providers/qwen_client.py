@@ -1570,6 +1570,42 @@ class QwenVisionClient:
         )
         return Transcript(lines=merged, tiles=counted, failed=failed)
 
+    def read_regions(
+        self, image, boxes: Sequence[Sequence[float]], until: Optional[float] = None,
+    ) -> Tuple[List[List[str]], int]:
+        """
+        Строки каждой области листа (DRAWING_REGION_CROPS): вырезка читается
+        тем же запросом, что и «весь текст листа». Область с пятым элементом
+        `True` (строки стоят вертикально — размер вдоль вертикальной
+        размерной линии, читается снизу вверх) поворачивается по часовой
+        стрелке, чтобы текст встал ровно.
+        Возвращает строки областей в порядке `boxes` и число непрочитанных
+        областей (нет ответа или кончилось время листа `until` по часам
+        `gpu_gate.budget_now()`).
+        """
+        limit = threading.Semaphore(max(1, settings.DRAWING_REGION_CROPS_PARALLEL))
+
+        def read(box):
+            with limit:
+                left = deadline.remaining()
+                if left is not None and left < settings.VLM_TIMEOUT:
+                    return None
+                if until is not None and gpu_gate.budget_now() > until:
+                    return None
+                part = crop_box(image, box[:4])
+                if len(box) > 4 and box[4]:
+                    part = part.rotate(-90, expand=True)
+                lines, _cut = self._transcribe_piece(enlarge_small(part, 128))
+                return lines
+
+        if not boxes:
+            return [], 0
+        workers = max(1, min(len(boxes), settings.DRAWING_REGION_CROPS_PARALLEL))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(contextvars.copy_context().run, read, box) for box in boxes]
+            answers = [future.result() for future in futures]
+        return [lines for lines in answers if lines], sum(1 for lines in answers if lines is None)
+
     def _read_tiles(self, image, box, depth, limit, failed, until=None):
         """
         Часть листа `box` сеткой GRID x GRID. Возвращает списки строк частей
