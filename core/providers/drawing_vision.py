@@ -377,11 +377,33 @@ def stamp_bbox(layout: "SheetLayout") -> Optional[List[float]]:
     # АЕГН…0015 СБ нижняя линия ушла на 0,85 высоты, и пропорция не сошлась
     # ни с одним форматом. Тогда берётся рамка формата — у неё та же
     # пропорция с точностью до поля подшивки.
-    for candidate in (layout.signals.get("inner_frame"), layout.frame):
+    inner, outer = layout.signals.get("inner_frame"), layout.frame
+    candidates = (inner, outer)
+    if settings.DRAWING_STAMP_BEST_FIT and _cut_short(inner, outer):
+        # Штамп стоит в правом нижнем углу рамки формата. Внутренняя рамка,
+        # у которой правый или нижний край заметно не доходит до края рамки
+        # формата, — ложная (линия вида или графы): на книжном A4 эталона
+        # (S01, S04) её нижней стороной стала линия на 0,92 высоты, пропорция
+        # случайно совпала с A1 книжным, и вырезка штампа вышла 455×135 px —
+        # без обозначения и фамилий. Тогда первой берётся рамка формата.
+        candidates = (outer, inner)
+    for candidate in candidates:
         found = _stamp_in(candidate, layout.image.size)
         if found is not None:
             return found
     return None
+
+
+# Расхождение правого или нижнего края внутренней рамки с рамкой формата,
+# доля листа, с которого внутренняя рамка считается ложной.
+_INNER_CUT_SHORT = 0.02
+
+
+def _cut_short(inner: Any, outer: Any) -> bool:
+    if not inner or not outer:
+        return False
+    return (float(outer[2]) - float(inner[2]) > _INNER_CUT_SHORT
+            or float(outer[3]) - float(inner[3]) > _INNER_CUT_SHORT)
 
 
 def _stamp_in(frame: Any, size: Tuple[int, int]) -> Optional[List[float]]:

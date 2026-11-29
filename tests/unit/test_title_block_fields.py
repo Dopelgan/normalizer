@@ -820,3 +820,42 @@ def test_margin_month_year(monkeypatch, raw, flag, expected):
     monkeypatch.setattr(settings, "DRAWING_MARGIN_DATE_FIX", flag)
     parsed = title_block.parse({"fields": {"Подп. и дата": raw}, "handwritten": ["Подп. и дата"]})
     assert parsed["handwritten"]["signed_date"] == expected
+
+
+class TestStampBestFit:
+    """DRAWING_STAMP_BEST_FIT: ложная внутренняя рамка не уменьшает штамп A4."""
+
+    # Эталон S01: внутренняя «рамка» кончается линией на 0,916 высоты и
+    # сходится с A1 книжным; рамка формата — A4.
+    OUTER = [0.1146, 0.0395, 0.9604, 0.9645]
+    INNER = [0.1146, 0.0395, 0.9604, 0.916]
+
+    def layout(self):
+        from PIL import Image
+
+        return drawing_vision.SheetLayout(
+            image=Image.new("L", (1654, 2338), 255), frame=list(self.OUTER),
+            signals={"inner_frame": list(self.INNER)},
+        )
+
+    def test_flag_off_keeps_the_sliver(self, monkeypatch):
+        monkeypatch.setattr(settings, "DRAWING_STAMP_BEST_FIT", False)
+        box = drawing_vision.stamp_bbox(self.layout())
+        assert box[0] > 0.6 and box[3] == 0.916
+
+    def test_flag_on_takes_the_format_frame(self, monkeypatch):
+        monkeypatch.setattr(settings, "DRAWING_STAMP_BEST_FIT", True)
+        box = drawing_vision.stamp_bbox(self.layout())
+        assert box[0] == pytest.approx(0.1146, abs=0.005)
+        assert box[2] == 0.9604 and box[3] == 0.9645
+
+    def test_matching_inner_frame_still_wins(self, monkeypatch):
+        monkeypatch.setattr(settings, "DRAWING_STAMP_BEST_FIT", True)
+        from PIL import Image
+
+        layout = drawing_vision.SheetLayout(
+            image=Image.new("L", (1654, 2338), 255), frame=[0.08, 0.01, 0.975, 0.99],
+            signals={"inner_frame": [0.0824, 0.0105, 0.9738, 0.9885]},
+        )
+        box = drawing_vision.stamp_bbox(layout)
+        assert box[2] == 0.9738 and box[3] == 0.9885
