@@ -135,6 +135,12 @@ _COVERAGE_FLAGS: Tuple[str, ...] = (
     "RASTER_ALL_FRAMES", "RASTER_TINTED_LINE_CHECK", "LADDER_SKIP_OCR_ON_RASTER_DRAWING",
 )
 KEY_SETTINGS = KEY_SETTINGS + _COVERAGE_FLAGS + ("DRAWING_PDF_FULL_READ",)
+# Проход по областям надписей (29.11): в ключе только при включённом флаге.
+_REGION_CROPS: Tuple[str, ...] = (
+    "DRAWING_REGION_CROPS", "DRAWING_REGION_DET_MODEL", "DRAWING_REGION_CROPS_MAX",
+    "DRAWING_REGION_MAX_SIDE", "DRAWING_REGION_MARGIN",
+)
+KEY_SETTINGS = KEY_SETTINGS + _REGION_CROPS
 
 # Читаются на пути лестницы, но результат не меняют: секреты (в ключ не
 # идут вовсе), доступ к хранилищу и брокеру, места кэшей, параллельность и
@@ -144,6 +150,7 @@ NOT_IN_KEY: Tuple[str, ...] = (
     "ARTIFACTS_MOUNT", "CELERY_BROKER_URL",
     "VLM_SAME_REQUEST_ONCE",  # только повторное использование ответа модели, вывод тот же
     "DRAWING_PASSES_PARALLEL", "DRAWING_TRANSCRIBE_TILE_PARALLEL", "DRAWING_NATIVE_TILES_PARALLEL",
+    "DRAWING_REGION_CROPS_PARALLEL",
     "GPU_GATE_BUSY_HOURS_UTC", "GPU_GATE_ENABLED", "GPU_GATE_MINERU_SLOTS_DAY",
     "GPU_GATE_MINERU_SLOTS_NIGHT", "GPU_GATE_VLM_SLOTS_DAY", "GPU_GATE_VLM_SLOTS_NIGHT",
     "GPU_GATE_YIELD_ON_WAITING",
@@ -250,6 +257,7 @@ WHEN_ON: Dict[str, Tuple[str, ...]] = {
     "DRAWING_STAMP_SINGLE_FORM": ("DRAWING_STAMP_SINGLE_FORM",),
     # Покрытие чертежей (аудит 25.11): флаг в ключе только включённым.
     **{flag: (flag,) for flag in _COVERAGE_FLAGS},
+    "DRAWING_REGION_CROPS": _REGION_CROPS,
     # Пропуск уровней 4 и 6 у скана PDF решает и полное чтение листа PDF.
     "LADDER_SKIP_OCR_ON_RASTER_DRAWING": ("LADDER_SKIP_OCR_ON_RASTER_DRAWING", "DRAWING_PDF_FULL_READ"),
 }
