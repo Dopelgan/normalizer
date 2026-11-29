@@ -115,6 +115,15 @@ def _max_asked() -> int:
     return int(getattr(settings, "DRAWING_DIMENSION_LINKS_MAX", 60) or 0)
 
 
+def _crop_grid() -> int:
+    """DRAWING_DIMENSION_LINKS_CROPS_GRID: 0 — спрашивать по всему листу, N — по частям N×N."""
+    try:
+        from core.config import settings
+    except Exception:  # noqa: BLE001
+        return 0
+    return max(0, int(getattr(settings, "DRAWING_DIMENSION_LINKS_CROPS_GRID", 0) or 0))
+
+
 # ===========================================================================
 # Координаты: страница PDF -> выправленный лист
 # ===========================================================================
@@ -956,7 +965,19 @@ def apply(
         limit = _max_asked()
         asked_rows = rest[:limit] if limit > 0 else []
         stats["not_asked"] = len(rest) - len(asked_rows)
-        if asked_rows and has_time():
+        grid = _crop_grid()
+        if asked_rows and has_time() and grid:
+            stats["asked_vlm"] = len(asked_rows)
+            found, dropped, calls = _ask_rows_cropped(ask, image, fields, asked_rows, forbidden,
+                                                       grid, has_time)
+            stats["vlm_crops"] = calls
+            for reason, count in dropped.items():
+                drop(reason, count)
+            for n, link in found.items():
+                fields[n]["link"] = link
+                stats["linked_vlm"] += 1
+            stats["vlm_unlinked"] = len(asked_rows) - len(found)
+        elif asked_rows and has_time():
             stats["asked_vlm"] = len(asked_rows)
             found, dropped, answered = _ask_rows(ask, image, fields, asked_rows, forbidden)
             if answered and dropped.get("no_answer") and len(asked_rows) > 1:
@@ -1010,6 +1031,139 @@ def _ask_rows(
         logger.warning("Связь размеров моделью не получена: %s", exc)
     found, dropped = validate_vlm(data, asked, tuple(image.size), forbidden)
     return {rows[number - 1]: link for number, link in found.items()}, dropped, data is not None
+
+
+# Перекрытие частей листа при спросе по частям: доля стороны части.
+_CROP_OVERLAP = 0.15
+
+
+def _crop_tiles(grid: int) -> List[List[float]]:
+    """Части листа сеткой grid×grid с перекрытием, в долях листа."""
+    step = 1.0 / grid
+    pad = step * _CROP_OVERLAP
+    return [[max(0.0, c * step - pad), max(0.0, r * step - pad),
+             min(1.0, (c + 1) * step + pad), min(1.0, (r + 1) * step + pad)]
+            for r in range(grid) for c in range(grid)]
+
+
+def _home_tile(box: Sequence[float], tiles: Sequence[Sequence[float]]) -> Optional[int]:
+    """Часть, где надпись лежит целиком и дальше всего от краёв части."""
+    best, best_margin = None, -1.0
+    for k, tile in enumerate(tiles):
+        margin = min(box[0] - tile[0], box[1] - tile[1], tile[2] - box[2], tile[3] - box[3])
+        if margin >= 0 and margin > best_margin:
+            best, best_margin = k, margin
+    return best
+
+
+def _raw_fractions(values: Sequence[Any]) -> Optional[List[float]]:
+    try:
+        flat = [float(v) for v in values]
+    except (TypeError, ValueError):
+        return None
+    return [v / 1000.0 for v in flat] if flat and max(flat) > 1.5 else flat
+
+
+def _answer_to_sheet(data: Any, tile: Sequence[float]) -> Any:
+    """
+    Ответ модели по вырезке -> тот же ответ в долях листа. Проверка
+    (`validate_vlm`) идёт уже по листу: те же правила, что у ответа по
+    всему листу, включая запретные зоны.
+    """
+    rows = data.get("links") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return data
+    w, h = tile[2] - tile[0], tile[3] - tile[1]
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            out.append(row)
+            continue
+        row = dict(row)
+        box = row.get("target_bbox")
+        if isinstance(box, (list, tuple)) and len(box) == 4:
+            frac = _raw_fractions(box)
+            if frac is not None:
+                row["target_bbox"] = [tile[0] + frac[0] * w, tile[1] + frac[1] * h,
+                                      tile[0] + frac[2] * w, tile[1] + frac[3] * h]
+        leader = row.get("leader")
+        if isinstance(leader, (list, tuple)) and leader:
+            if all(isinstance(c, (int, float)) for c in leader) and len(leader) % 2 == 0:
+                leader = [leader[k:k + 2] for k in range(0, len(leader), 2)]
+            points: Optional[List[List[float]]] = []
+            for point in leader:
+                ok = isinstance(point, (list, tuple)) and len(point) == 2
+                frac = _raw_fractions(point) if ok else None
+                if frac is None:
+                    points = None
+                    break
+                points.append([tile[0] + frac[0] * w, tile[1] + frac[1] * h])
+            if points is not None:
+                row["leader"] = points
+        out.append(row)
+    return {**data, "links": out}
+
+
+def _ask_rows_cropped(
+    ask: Callable[[Any, str, int], Any], image, fields: List[Dict[str, Any]],
+    rows: Sequence[int], forbidden: Sequence[Sequence[float]], grid: int,
+    has_time: Callable[[], bool],
+) -> Tuple[Dict[int, Dict[str, Any]], Dict[str, int], int]:
+    """
+    Спрос по частям листа (DRAWING_DIMENSION_LINKS_CROPS_GRID): величины
+    раскладываются по частям сетки с перекрытием, по каждой части с
+    величинами — один вызов модели на вырезке в полном разрешении. На всём
+    листе, сжатом до QWEN_SHEET_MAX_SIDE, тонкие выносные и стрелки мелких
+    размеров сливаются; на вырезке модель их видит. Ответ переводится в
+    доли листа и проверяется теми же правилами, что ответ по всему листу.
+    Возвращает связи, отказы и число вызовов.
+    """
+    tiles = _crop_tiles(grid)
+    groups: Dict[int, List[int]] = {}
+    dropped: Dict[str, int] = {}
+    for n in rows:
+        box = _field_box(fields[n])
+        home = _home_tile(box, tiles) if box is not None else None
+        if home is None:
+            # Надпись не помещается целиком ни в одну часть — спросить негде.
+            dropped["no_tile"] = dropped.get("no_tile", 0) + 1
+            continue
+        groups.setdefault(home, []).append(n)
+    width, height = image.size
+    found: Dict[int, Dict[str, Any]] = {}
+    calls = 0
+    for k in sorted(groups):
+        part = groups[k]
+        if not has_time():
+            dropped["no_time"] = dropped.get("no_time", 0) + len(part)
+            continue
+        tile = tiles[k]
+        crop = image.crop((int(tile[0] * width), int(tile[1] * height),
+                           int(round(tile[2] * width)), int(round(tile[3] * height))))
+        tw, th = tile[2] - tile[0], tile[3] - tile[1]
+        local = []
+        for number, n in enumerate(part, start=1):
+            box = _field_box(fields[n])
+            item = dict(fields[n])
+            item["bbox"] = [(box[0] - tile[0]) / tw, (box[1] - tile[1]) / th,
+                            (box[2] - tile[0]) / tw, (box[3] - tile[1]) / th]
+            local.append((number, item))
+        data = None
+        calls += 1
+        try:
+            data = ask(marked_image(crop, local), vlm_prompt(local), len(local))
+        except Exception as exc:  # noqa: BLE001 — сбой вызова не роняет лист
+            if _stops_the_task(exc):
+                raise
+            logger.warning("Связь размеров моделью по части листа не получена: %s", exc)
+        asked = [(number, fields[n]) for number, n in enumerate(part, start=1)]
+        part_found, part_dropped = validate_vlm(_answer_to_sheet(data, tile), asked,
+                                                (width, height), forbidden)
+        for reason, count in part_dropped.items():
+            dropped[reason] = dropped.get(reason, 0) + count
+        for number, link in part_found.items():
+            found[part[number - 1]] = link
+    return found, dropped, calls
 
 
 # ===========================================================================

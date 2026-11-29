@@ -465,6 +465,11 @@ class Settings(BaseSettings):
     # DRAWING_DIMENSION_LINKS_MAX — сколько величин листа спрашивать у модели.
     DRAWING_DIMENSION_LINKS: bool = False
     DRAWING_DIMENSION_LINKS_MAX: int = 60
+    # Спрос модели о связях размеров по частям листа сеткой N×N с
+    # перекрытием (вырезка в полном разрешении), а не по всему листу,
+    # сжатому до QWEN_SHEET_MAX_SIDE; 0 — по всему листу, как раньше
+    # (core/providers/dimension_links.py `_ask_rows_cropped`).
+    DRAWING_DIMENSION_LINKS_CROPS_GRID: int = 0
     # Зоны, где величина не связывается с деталью (штамп, таблицы, боковые
     # графы), — по ячейкам сетки, а не по рамке области (DRAWING_LINK_ZONES_BY_CELLS).
     # Сетка таблицы находится по пересечениям линий, и размерные и выносные
