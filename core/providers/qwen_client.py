@@ -1538,6 +1538,16 @@ class QwenVisionClient:
                                              else "нет" if "нет" in text and "да" not in text else None)
         return None if word is None else word == "да"
 
+    def read_dimension_target(self, image, prompt: str) -> Optional[str]:
+        """
+        Вырезка с отмеченной целью связи (DRAWING_DIMENSION_LINKS_STRICT_RESCUE) ->
+        текст ответа модели с надписью, которая к цели относится; None — нет ответа.
+        """
+        if not self.available:
+            return None
+        answer = self._ask_text(image, prompt, settings.QWEN_REGION_MAX_SIDE, max_tokens=60)
+        return None if answer is None else answer[0]
+
     def transcribe(self, image) -> Optional[List[str]]:
         """Весь текст листа строками: штамп, графы, примечания, таблицы."""
         data = self._ask(

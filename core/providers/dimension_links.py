@@ -945,6 +945,7 @@ def apply(
     views: Sequence[Sequence[float]] = (),
     has_time: Callable[[], bool] = lambda: True,
     verify: Optional[Callable[[Any, str], Optional[bool]]] = None,
+    read: Optional[Callable[[Any, str], Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """
     Ставит `link` полям листа, у которых связь нашлась, и возвращает учёт
@@ -1049,11 +1050,20 @@ def apply(
         if dimension_link_screen.enabled():
             # Связи модели листа проверяются друг другом (согласие масштаба) и
             # растром; не прошедшие снимаются (DRAWING_DIMENSION_LINKS_STRICT).
+            level = dimension_link_screen.rescue_level()
+            confirm = None
+            if level and verify is not None and read is not None:
+                confirm = dimension_link_screen.confirmer(image, verify, read, has_time, _verify_max())
             try:
-                removed = dimension_link_screen.screen(fields, image)
+                removed = dimension_link_screen.screen(fields, image, confirm, level)
             except Exception as exc:  # noqa: BLE001 — сбой отсева не роняет лист
+                if _stops_the_task(exc):
+                    raise
                 logger.warning("Отсев связей размеров правилами не выполнен: %s", exc)
                 removed = {}
+            rescued = removed.pop("rescued", 0)
+            if rescued:
+                stats["strict_rescued"] = rescued
             if removed:
                 count = sum(removed.values())
                 stats["strict_dropped"] = removed

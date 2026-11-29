@@ -182,3 +182,114 @@ def test_apply_keeps_all_links_without_flag(monkeypatch):
     stats = dl.apply(fields, image=sheet(), ask=lambda *a: _answer())
     assert all("link" in item for item in fields)
     assert "strict_dropped" not in stats and stats["linked_vlm"] == 4
+
+
+# --- возврат связи проверкой модели (DRAWING_DIMENSION_LINKS_STRICT_RESCUE) ---
+
+def answers(yes=True, value="100"):
+    """Пара вызовов модели: прямой «да/нет» и чтение надписи у цели; `seen` — заданные вопросы."""
+    seen = []
+
+    def verify(image, prompt):
+        seen.append(("verify", prompt))
+        return yes
+
+    def read(image, prompt):
+        seen.append(("read", prompt))
+        return None if value is None else '{"value": "%s"}' % value
+
+    return verify, read, seen
+
+
+def test_same_value_compares_what_the_model_read():
+    assert screen.same_value("337.5", "337,5") and screen.same_value("954", "3x318=954")
+    assert screen.same_value("⌀19", "2 отв. ⌀19") and screen.same_value("18", "18*")
+    assert not screen.same_value("10", "100") and not screen.same_value(None, "5")
+    assert screen.read_value('{"value": null}') is None
+    assert screen.read_value('```json\n{"value": "12,5"}\n```') == "12,5"
+
+
+def test_rescue_returns_linear_link_on_sheet_without_scale():
+    fields = [linear("100", 0, 100), linear("200", 1, 200)]
+    verify, read, seen = answers(value="100")
+    dropped = screen.screen(fields, sheet(), screen.confirmer(sheet(), verify, read), screen.RESCUE_LINEAR)
+    assert dropped == {"rescued": 1, "no_scale": 1}
+    assert fields[0]["link"]["confidence"] == screen.RESCUED_CONFIDENCE and "link" not in fields[1]
+    # Обратный вопрос величину не называет: согласиться по подсказке нельзя.
+    assert [kind for kind, _ in seen] == ["verify", "read", "verify", "read"]
+    assert "«100»" in seen[0][1] and "100" not in seen[1][1]
+
+
+def test_rescue_needs_both_answers():
+    for yes, value in ((False, "100"), (True, "250"), (True, None)):
+        fields = [linear("100", 0, 100)]
+        verify, read, seen = answers(yes, value)
+        dropped = screen.screen(fields, sheet(), screen.confirmer(sheet(), verify, read), screen.RESCUE_LINEAR)
+        assert dropped == {"no_scale": 1} and "link" not in fields[0]
+        assert len(seen) == (1 if not yes else 2)
+
+
+def test_rescue_skips_link_off_the_found_scale():
+    fields = [linear("100", 0, 100), linear("200", 1, 200), linear("300", 2, 300), linear("500", 3, 100)]
+    verify, read, seen = answers(value="500")
+    dropped = screen.screen(fields, sheet(), screen.confirmer(sheet(), verify, read), screen.RESCUE_POSITION)
+    assert dropped == {"off_scale": 1} and seen == []
+
+
+def test_rescue_of_position_needs_level_two_and_ink():
+    part = (0.3, 0.3, 0.35, 0.35)
+    for level, target, kept in ((screen.RESCUE_LINEAR, part, False), (screen.RESCUE_POSITION, part, True),
+                                (screen.RESCUE_POSITION, (0.7, 0.7, 0.75, 0.75), False)):
+        fields = [with_link("position", "12", target)]
+        verify, read, seen = answers(value="12")
+        image = sheet(part)
+        dropped = screen.screen(fields, image, screen.confirmer(image, verify, read), level)
+        assert ("link" in fields[0]) == kept
+        assert dropped == ({"rescued": 1} if kept else {"kind_unchecked": 1})
+        assert bool(seen) == kept and (not kept or "позиции «12»" in seen[0][1])
+
+
+def test_rescue_stops_at_call_budget_and_survives_failure():
+    fields = [linear("100", 0, 100), linear("200", 1, 200)]
+    verify, read, seen = answers(value="100")
+    screen.screen(fields, sheet(), screen.confirmer(sheet(), verify, read, budget=3), screen.RESCUE_LINEAR)
+    assert len(seen) == 2 and "link" in fields[0] and "link" not in fields[1]
+
+    def boom(image, prompt):
+        raise RuntimeError("timeout")
+
+    fields = [linear("100", 0, 100)]
+    assert screen.screen(fields, sheet(), screen.confirmer(sheet(), boom, read), screen.RESCUE_LINEAR) == {"no_scale": 1}
+
+
+def test_rescue_image_marks_target_and_label():
+    label, target = (0.5, 0.5, 0.52, 0.515), (0.3, 0.3, 0.35, 0.35)
+    both = screen.rescue_image(sheet(), label, target, True)
+    only = screen.rescue_image(sheet(), label, target, False)
+
+    def count(image, colour):
+        return sum(1 for pixel in image.getdata() if pixel == colour)
+
+    assert count(both, (0, 0, 230)) > 0 and count(only, (0, 0, 230)) == 0
+    assert count(both, (230, 0, 0)) > 0 and count(only, (230, 0, 0)) > 0
+    assert max(both.size) <= 1400
+
+
+def test_apply_rescues_under_sub_flag(monkeypatch):
+    monkeypatch.setattr(settings, "DRAWING_DIMENSION_LINKS_VERIFY", 0)
+    monkeypatch.setattr(settings, "DRAWING_DIMENSION_LINKS_CROPS_GRID", 0)
+    monkeypatch.setattr(settings, "DRAWING_DIMENSION_LINKS_STRICT", True)
+
+    def run(level):
+        monkeypatch.setattr(settings, "DRAWING_DIMENSION_LINKS_STRICT_RESCUE", level)
+        fields = _fields()[:2]
+        verify, read, _ = answers(value="100")
+        two = {"links": _answer()["links"][:2]}
+        return fields, dl.apply(fields, image=sheet(), ask=lambda *a: two, verify=verify, read=read)
+
+    fields, stats = run(0)
+    assert all("link" not in item for item in fields) and "strict_rescued" not in stats
+    fields, stats = run(1)
+    assert "link" in fields[0] and "link" not in fields[1]
+    assert stats["strict_rescued"] == 1 and stats["strict_dropped"] == {"no_scale": 1}
+    assert stats["linked_vlm"] == 1 and stats["linked"] == 1
