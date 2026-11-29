@@ -108,6 +108,7 @@
 | Нормализация строки чертежа (⌀, ±, гомоглифы) | `core/providers/drawing_text.py` | `normalize` |
 | Сведение прочтений поля по странице (`DRAWING_READINGS_RECONCILED`) | `core/providers/reading_reconcile.py` | `apply`, `reconcile_page`, `choose`; свидетельство вырезки D4 — `witness` |
 | Связь размера с измеряемым элементом (`DRAWING_DIMENSION_LINKS`) | `core/providers/dimension_links.py` | `apply`; геометрия PDF — `geometry_from_page`, `vector_link`; модель — `vlm_prompt`, `marked_image`, `validate_vlm`; место вызова — `DrawingProcessor._dimension_links` сразу после `_value_links` |
+| Отсев связей модели правилами (`DRAWING_DIMENSION_LINKS_STRICT`) | `core/providers/dimension_link_screen.py` | `screen` (согласие масштаба — `scale_centres`, `span_px`, `nominal`; вид величины — `kind_of`; пустая цель — `_ink`) |
 | Размерные линии на растре листа (`DRAWING_DIMENSION_GEOMETRY`, N-G1) | `core/providers/dimension_geometry.py` | `apply`, `measure` (линейный — `_linear`, `_extensions`, `_trace`; выноска — `_leader`, `_ray_arrow`), виды и роль — `_Views`, `_role`, масштаб — `_scale`; вызов — `DrawingProcessor._dimension_geometry` после `_dimension_links` |
 | Размещение полей на странице, повторы, классы (`DRAWING_FIELD_PLACEMENT_V2`) | `core/providers/field_placement.py` | `apply` (перевод вырезка→страница `place_fragment`/`box_to_page`, `reclassify`, `mark_quality`, `dedupe_page`); вызов — последним в `DrawingProcessor._enrich_fragments`; размер картинки — `layout.source_size` в `_process` |
 | Правила здравого смысла полей (`DRAWING_SENSE_RULES`) | `core/providers/sense_rules.py` | `apply`, `apply_page`, `thickness`, `misread_thickness`, `link_fits`, `check_links`; место вызова — `DrawingProcessor._enrich_fragments` после D3/D4, связи — `_dimension_links` |
@@ -193,6 +194,7 @@
 | `DRAWING_LINK_ZONES_BY_CELLS`, `DRAWING_LINK_STAMP_MAX_HEIGHT` | `false`, `0.3` | `core/providers/dimension_links.py` (`forbidden_regions`, `_cell_zones`, `linkable`) |
 | `DRAWING_DIMENSION_LINKS_CROPS_GRID` | `0` | `core/providers/dimension_links.py` (`_ask_rows_cropped`, `_answer_to_sheet`) |
 | `DRAWING_DIMENSION_LINKS_VERIFY`, `DRAWING_DIMENSION_LINKS_VERIFY_MAX` | `0`, `120` | `core/providers/dimension_links.py` (`_verified_links`, `verify_image`), `core/providers/qwen_client.py` (`verify_dimension_link`) |
+| `DRAWING_DIMENSION_LINKS_STRICT` | `false` | `core/providers/dimension_link_screen.py` (`screen`, `scale_centres`, `kind_of`), вызов — `core/providers/dimension_links.py` (`apply`) |
 | `DRAWING_DIMENSION_GEOMETRY` | `false` | `core/providers/dimension_geometry.py` (`apply`), `core/drawing_processor.py` (`_process` → `_dimension_geometry`; учёт — `build_fragment`) |
 | `DRAWING_FIELD_PLACEMENT_V2` | `false` | `core/drawing_processor.py` (`_process`, `_enrich_fragments`), `core/providers/field_placement.py` |
 | `DRAWING_DIAGNOSTICS_NOT_INDEXED` | `false` | `core/contract_finalize.py` |

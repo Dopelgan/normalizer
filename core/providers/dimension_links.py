@@ -1043,6 +1043,22 @@ def apply(
             drop("no_time", len(asked_rows))
     elif rest:
         stats["not_asked"] = len(rest)
+    if stats["linked_vlm"] and image is not None:
+        from core.providers import dimension_link_screen
+
+        if dimension_link_screen.enabled():
+            # Связи модели листа проверяются друг другом (согласие масштаба) и
+            # растром; не прошедшие снимаются (DRAWING_DIMENSION_LINKS_STRICT).
+            try:
+                removed = dimension_link_screen.screen(fields, image)
+            except Exception as exc:  # noqa: BLE001 — сбой отсева не роняет лист
+                logger.warning("Отсев связей размеров правилами не выполнен: %s", exc)
+                removed = {}
+            if removed:
+                count = sum(removed.values())
+                stats["strict_dropped"] = removed
+                stats["linked_vlm"] -= count
+                stats["vlm_unlinked"] = stats.get("vlm_unlinked", 0) + count
     stats["linked"] = stats["linked_vector"] + stats["linked_vlm"]
     return stats
 
