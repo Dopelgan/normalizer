@@ -64,6 +64,7 @@ TERM = "term"                # слово поставлено к термину
 GOST = "gost"                # номер стандарта
 GRADE = "grade"              # квалитет в записи неуказанных отклонений
 DESIGNATION = "designation"  # точка обозначения ЕСКД, код схемы
+WELD_WIRE = "weld_wire"      # марка сварочной проволоки по ГОСТ 2246-70
 
 # ===========================================================================
 # Сравнение написаний
@@ -508,6 +509,72 @@ def fix_grades(text: str) -> Tuple[str, List[Dict[str, str]]]:
     return fixed, [{"kind": GRADE, "before": value, "after": fixed}]
 
 
+# Марки сварочной проволоки по ГОСТ 2246-70 (без «Св-»). Набор закрыт, и
+# модель путает в нём одну цифру: в индексе стояло «Св-04Х19Н10М3», такой
+# марки нет, на листе — «Св-04Х19Н11М3».
+WELD_WIRE_GRADES: Tuple[str, ...] = (
+    "08", "08А", "08АА", "08ГА", "10ГА", "10Г2", "08ГС", "12ГС", "08Г2С", "10ГН", "08ГСМТ",
+    "15ГСТЮЦА", "20ГСТЮА", "18ХГС", "10НМА", "08МХ", "08ХМ", "18ХМА", "08ХНМ", "08ХМФА",
+    "10ХМФТ", "08ХГ2С", "08ХГСМА", "10ХГ2СМА", "08ХГ2СМФ", "08ХН2М", "08ХН2ГМЮ", "10Х5М",
+    "08Х3Г2СМ", "08ХМНФБА", "08ХН2Г2СМЮ", "06Н3", "12Х11НМФ", "10Х11НВМФ", "12Х13", "20Х13",
+    "06Х14", "08Х14ГНТ", "10Х17Т", "13Х25Т", "01Х19Н9", "04Х19Н9", "06Х19Н9Т", "04Х19Н9С2",
+    "08Х19Н9Ф2С2", "05Х19Н9Ф3С2", "07Х19Н10Б", "08Х19Н10Б", "08Х19Н10М3Б", "04Х19Н11М3",
+    "06Х19Н10М3Т", "01Х19Н18Г10АМ4", "08Х20Н9Г7Т", "08Х21Н10Г6", "06Х20Н11М3ТБ", "10Х20Н15",
+    "07Х25Н12Г2Т", "06Х25Н12ТЮ", "07Х25Н13", "08Х25Н13БТЮ", "13Х25Н18", "08Х20Н9С2БТЮ",
+    "04Х25Н5М2", "30Х25Н16Г7", "03Х15Н35Г7М6Б", "08Х25Н40Г8", "08Х25Н60М10Г", "15Х18Н12С4ТЮ",
+    "10Х16Н25АМ6", "09Х16Н25М6АФ", "30Х15Н35В3Б3Т", "06Х15Н60М15", "08Х50Н50",
+    "01Х23Н28М3Д3Т", "08Х18Н8Г2Б",
+)
+_WIRE = re.compile(r"(?<![\w])((?:Св|CB|Cв|СB|CВ)\s*-\s*)([0-9]{2}[0-9A-Za-zА-Яа-яЁё]*)(?![\w])")
+_WIRE_FOLD = str.maketrans("ABCEHKMOPTXYacekopxyhнх", "АВСЕНКМОРТХУАСЕКОРХУННХ")
+
+
+def _wire_key(grade: str) -> str:
+    return grade.translate(_WIRE_FOLD).upper()
+
+
+_WIRE_KEYS = {_wire_key(grade): grade for grade in WELD_WIRE_GRADES}
+
+
+def _one_substitution(a: str, b: str) -> bool:
+    return len(a) == len(b) and sum(1 for x, y in zip(a, b) if x != y) == 1
+
+
+def fix_weld_wire(text: str) -> Tuple[str, List[Dict[str, str]]]:
+    """
+    Марка проволоки «Св-…», которой нет в ГОСТ 2246-70, ставится к марке из
+    стандарта, если та единственная отличается одним знаком
+    (DRAWING_LEXICON_WELD_WIRE). Латиница, неотличимая от кириллицы,
+    сравнивается как кириллица. Марка из стандарта и марка, у которой
+    соседей нет или их несколько, не трогаются.
+    """
+    value = str(text or "")
+    notes: List[Dict[str, str]] = []
+
+    def repair(match: "re.Match[str]") -> str:
+        grade = match.group(2)
+        key = _wire_key(grade)
+        if key in _WIRE_KEYS:
+            return match.group(0)
+        near = [known for k, known in _WIRE_KEYS.items() if _one_substitution(key, k)]
+        if len(near) != 1:
+            return match.group(0)
+        fixed = "Св-" + near[0]
+        notes.append({"kind": WELD_WIRE, "before": match.group(0), "after": fixed})
+        return fixed
+
+    fixed = _WIRE.sub(repair, value)
+    return fixed, notes
+
+
+def _weld_wire_enabled() -> bool:
+    try:
+        from core.config import settings
+    except Exception:  # noqa: BLE001 — сборщик списков запускается без пакета core
+        return False
+    return bool(getattr(settings, "DRAWING_LEXICON_WELD_WIRE", False))
+
+
 # ===========================================================================
 # Списки из файлов и ключ кэша
 # ===========================================================================
@@ -581,6 +648,9 @@ def _fix_value(value: str, kind: str, handwritten: bool, category: str,
     notes += found
     value, found = fix_designations(value)
     notes += found
+    if _weld_wire_enabled():
+        value, found = fix_weld_wire(value)
+        notes += found
     if kind == "other" and category in ("title_block", "material"):
         value, found = fix_terms(value, lexicon.terms)
         notes += found
@@ -803,6 +873,9 @@ def apply_fragment(fragment: Any, lexicon: Lexicon) -> Dict[str, int]:
 
     if content.text:
         text, found = fix_gost(content.text, lexicon.gost)
+        if _weld_wire_enabled():
+            text, wire = fix_weld_wire(text)
+            found += wire
         for note in found:
             note["where"] = "text"
         notes += found
