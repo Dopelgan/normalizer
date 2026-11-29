@@ -888,9 +888,17 @@ def _cell_zones(layout) -> List[List[float]]:
             if stamp:
                 out.append([float(c) for c in stamp])
             continue
-        cells = getattr(region, "cells", None) or []
+        cells = [[float(c) for c in cell] for cell in (getattr(region, "cells", None) or [])
+                 if len(cell) == 4]
         if cells:
-            out.extend([float(c) for c in cell] for cell in cells if len(cell) == 4)
+            out.extend(cells)
+            # Нижняя линия таблицы часто сливается с рамкой или штампом и в
+            # сетку не попадает: последняя строка таблицы остаётся без ячеек.
+            # Ячейки нижнего ряда таблицы повторяются ещё раз ниже, на их высоту.
+            if kind == "table":
+                bottom = max(cell[3] for cell in cells)
+                out.extend([cell[0], cell[3], cell[2], cell[3] + (cell[3] - cell[1])]
+                           for cell in cells if abs(cell[3] - bottom) < 1e-6)
         else:
             out.append([float(c) for c in bbox])
     return out

@@ -80,3 +80,8 @@ class TestByCells:
     def test_normal_title_block_keeps_its_cells(self, by_cells):
         stamp = region("title_block", [0.5, 0.8, 0.96, 0.96], cells=[[0.5, 0.8, 0.7, 0.88]])
         assert DL.forbidden_regions(layout(stamp)) == [[0.5, 0.8, 0.7, 0.88]]
+
+    def test_row_under_table_grid_is_excluded_too(self, by_cells):
+        # Нижняя линия таблицы ушла в рамку: строки «-04» в сетке нет.
+        below = size("1322", [0.77, 0.66, 0.81, 0.69])
+        assert not DL.linkable(below, DL.forbidden_regions(layout(REAL_TABLE)))
