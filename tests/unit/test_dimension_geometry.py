@@ -355,3 +355,10 @@ def test_cpu_time_per_sheet_is_small():
     seconds = time.perf_counter() - started
     assert stats["linked"] == len(fields)
     assert seconds < 3.0   # цель — меньше 1 с; запас на медленный CI
+
+
+@pytest.mark.parametrize("value", ["8 отв.", "12 пазов", "2 места", "4 фаски", "3 шт."])
+def test_count_label_is_not_a_size(value):
+    # «12 пазов» под размерной линией 164 — количество, а не длина: на
+    # эталоне S06 растровая связь ставила ему линию соседнего размера.
+    assert dg.kind_of(value) is None

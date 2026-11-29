@@ -116,6 +116,8 @@ CONFIDENCE_LEADER = 0.6
 _DIAMETER_SIGNS = ("⌀", "Ø", "ø", "∅", "Φ", "φ", "Ф")
 _RADIUS = re.compile(r"^R\s*\d")
 _NOT_LINEAR = re.compile(r"°|\d\s*[×xхX*]\s*\d|^\s*[MSМС]\s*\d", re.IGNORECASE)
+# Количество, а не размер: «8 отв.», «12 пазов», «2 места», «4 фаски», «3 шт.».
+_COUNT = re.compile(r"^\s*\d+\s*(отв|паз|мест|фаск|шт|ребр|зуб|шпил|болт|винт)", re.IGNORECASE)
 _NUMBER = re.compile(r"(\d+(?:[.,]\d+)?)")
 
 Point = Tuple[float, float]
@@ -205,7 +207,7 @@ def kind_of(value: Any) -> Optional[str]:
         return KIND_RADIUS
     if any(sign in text for sign in _DIAMETER_SIGNS):
         return None if "°" in text else KIND_DIAMETER
-    if _NOT_LINEAR.search(text):
+    if _NOT_LINEAR.search(text) or _COUNT.match(text):
         return None
     if re.match(r"^[(\[]?\s*\d", text):
         return KIND_LINEAR
