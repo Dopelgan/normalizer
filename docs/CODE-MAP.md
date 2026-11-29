@@ -271,6 +271,7 @@
 | `DRAWING_SHEETS_PER_PAGE` | `false` | `core/ladder/context.py::_classify_pdf` → `_raster_sheet_pages` (признак `raster_sheet_pages`); `core/drawing_processor.py::_sheet_drawings`, `_pages_read_whole` → `_per_page_sheets`, `_sheet_full_read`, `_sheet_page_list` |
 | `DRAWING_KEEP_TITLE_BLOCK_REGION` | `false` | `core/providers/drawing_vision.py::analyse` (до среза `DRAWING_MAX_REGIONS`) |
 | `DRAWING_STAMP_FALLBACK_GOST` | `false` | `core/providers/drawing_vision.py::fallback_title_block` → `gost_fallback_box`; dpi — `core/drawing_processor.py::_image_dpi` |
+| `DRAWING_STAMP_BEST_FIT` | `false` | `core/providers/drawing_vision.py` (`stamp_bbox`, `_cut_short`) |
 | `DRAWING_PASSES_BY_GEOMETRY` | `false` | `core/drawing_processor.py::_process` → `_sheet_by_geometry` (шероховатость в углу, поле подшивки, «что изображено») |
 | `RASTER_ALL_FRAMES` | `false` | `core/providers/raster_drawing.py::open_image` (кадр, EXIF), `core/providers/tesseract_fallback.py::_images_of` → `_image_frames`, `core/ladder/context.py::_frame_sheet_pages`, `core/drawing_processor.py::_open` |
 | `RASTER_TINTED_LINE_CHECK` | `false` | `core/providers/raster_drawing.py::analyse_image` → `_tinted_line_sheet` |
