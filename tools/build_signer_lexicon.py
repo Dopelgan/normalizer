@@ -202,14 +202,26 @@ def collect(paths: Iterable[str], kind: str = "signers") -> Tuple[collections.Co
 
 
 def cluster(counts: collections.Counter, min_docs: int,
-            separate_share: float) -> Tuple[List[str], List[str]]:
-    """(список фамилий, спорные группы для отчёта)."""
+            separate_share: float, glyph_only: bool = False) -> Tuple[List[str], List[str]]:
+    """
+    (список фамилий или терминов, спорные группы для отчёта).
+
+    `glyph_only` — в одну группу идут только описки по знакам (`lexicon_fix.glyph_slip`):
+    формы слова и разные слова остаются отдельными записями, а редкое написание группы,
+    встреченное в `min_docs` документах и не реже пятой доли главного, — отдельная запись.
+    """
+    if glyph_only:
+        # Описка, повторённая во многих документах, остаётся опиской; отдельной записью —
+        # только написание, сравнимое по частоте с главным.
+        separate_share = min(separate_share, 0.2)
     order = sorted(counts, key=lambda w: (-counts[w], w))
     groups: List[List[str]] = []
     for word in order:
         for group in groups:
             head = group[0]
-            if lexicon_fix.distance(word, head) <= lexicon_fix.limit(head, lexicon_fix.SIGNER_RATIO):
+            if (lexicon_fix.glyph_slip(word, head) if glyph_only else
+                    lexicon_fix.distance(word, head)
+                    <= lexicon_fix.limit(head, lexicon_fix.SIGNER_RATIO)):
                 group.append(word)
                 break
         else:
@@ -251,12 +263,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--output", "-o", help="файл списка; без него — в stdout")
     parser.add_argument("--min-docs", type=int, default=3,
                         help="в скольких разных документах встречена группа (по умолчанию 3)")
+    parser.add_argument("--glyph-only", action="store_true",
+                        help="термины для DRAWING_LEXICON_TERMS_GLYPH_ONLY: объединять только "
+                        "описки по знакам, формы слова и близкие слова — отдельные записи")
     parser.add_argument("--separate-share", type=float, default=0.5,
                         help="доля от главного написания, с которой близкое остаётся отдельным")
     args = parser.parse_args(argv)
 
     counts, documents = collect(_json_files(args.source), args.kind)
-    names, disputes = cluster(counts, args.min_docs, args.separate_share)
+    names, disputes = cluster(counts, args.min_docs, args.separate_share,
+                              glyph_only=args.glyph_only and args.kind == "terms")
     for dispute in disputes:
         print(f"спор поровну, не взято: {dispute}", file=sys.stderr)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
