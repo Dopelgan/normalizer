@@ -40,6 +40,10 @@ IMAGE_OBJECT_PHOTO = "object_photo"
 IMAGE_PERSONAL_PHOTO = "personal_photo"
 
 
+# Текстовые форматы, которым при QG_ENCRYPTED_CHECK хватает одного байта.
+_TINY_TEXT_TYPES = frozenset({"txt", "csv", "md"})
+
+
 @dataclass
 class GatewayProfile:
     """Правила отсева одной установки."""
@@ -100,6 +104,23 @@ class GatewayProfile:
     accept_uncertain_without_review: bool = True
 
     # ---------------------------------------------------------------- методы
+    def min_size_for(self, file_type: Optional[str]) -> int:
+        """
+        Минимальный размер файла данного типа.
+
+        При QG_ENCRYPTED_CHECK текстовые форматы (txt, csv, md) не имеют
+        порога в 512 Б: короткая таблица или заметка — полноценный файл.
+        Пустой файл отсекается по-прежнему.
+        """
+        from core.config import settings
+
+        if (
+            getattr(settings, "QG_ENCRYPTED_CHECK", False)
+            and filetypes.normalize(file_type or "") in _TINY_TEXT_TYPES
+        ):
+            return min(self.min_size_bytes, 1)
+        return self.min_size_bytes
+
     def outcome_for_category(self, category: str) -> str:
         if category in self.accepted_categories:
             return "accept"

@@ -38,6 +38,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from core.config import settings
 from core.gateway.profile import GatewayProfile, load_profile
 from core.gateway.service import ACCEPT, QUARANTINE, REJECT
+from core.quality.encryption import detect_encryption
 from core.ladder.context import (
     GENRE_DRAWING,
     GENRE_MIXED,
@@ -83,6 +84,10 @@ _NATIVE_PROBE_ROWS = 50
 
 # Сколько символов текста быстрого OCR достаточно для отпечатка документа.
 _OCR_SAMPLE_LIMIT = 4000
+
+# Отказ QG-1 по шифрованию: свой код причины и текст для пользователя.
+REASON_ENCRYPTED = "encrypted"
+ENCRYPTED_MESSAGE = "Файл защищён паролем — снимите пароль и загрузите снова"
 
 
 @dataclass
@@ -276,11 +281,21 @@ class QualityGate:
                 "QG-1",
             )
 
-        if len(data) < self.profile.min_size_bytes:
+        if len(data) < self.profile.min_size_for(extension):
             return QualityVerdict(
                 REJECT,
                 f"Файл слишком мал ({len(data)} Б) — содержимого в нём нет.",
                 "QG-1",
+            )
+
+        # Защищённый паролем файл иначе отсекался бы как «повреждённый» (PDF,
+        # DOCX, XLSX) или проходил до разбора и падал там (XLS, ODS, XLSM).
+        if settings.QG_ENCRYPTED_CHECK and detect_encryption(data, extension):
+            return QualityVerdict(
+                REJECT,
+                ENCRYPTED_MESSAGE,
+                "QG-1",
+                signals={"reason_code": REASON_ENCRYPTED},
             )
 
         opened, detail = _can_open(data, extension)

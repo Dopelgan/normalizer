@@ -131,6 +131,22 @@ layout, OCR, формулы и таблицы). Чертежи через нег
 Смешивать эти вопросы нельзя: личная фотография технически безупречна и
 проверку качества прошла бы. Поэтому отсев строго предшествует ей.
 
+**Файл с паролем — отдельный отказ QG-1 (за флагом).** Без флага
+зашифрованные PDF, DOCX и XLSX не открываются и отклоняются как
+«повреждённые», а XLS, XLSM и ODS проходят приём и падают уже на разборе.
+С флагом до проверки открываемости смотрятся заголовки
+(`core/quality/encryption.py`): у PDF — нужен ли пароль пользователя (только
+пароль владельца открытию не мешает и отказом не считается), у DOCX/XLSX/XLSM
+— контейнер CFB с потоками `EncryptionInfo`/`EncryptedPackage`, у DOC — флаг
+шифрования в FIB, у XLS — запись FILEPASS, у ODS — `encryption-data` в
+манифесте, у любого zip — бит 0 флагов записи. Отказ — тот же REJECT на
+QG-1, с `signals.reason_code = "encrypted"` и текстом «Файл защищён паролем
+— снимите пароль и загрузите снова».
+
+| Переменная | По умолчанию | На проде | Что делает |
+|---|---|---|---|
+| `QG_ENCRYPTED_CHECK` | `false` | `false` | Явная проверка шифрования на QG-1 (выше). Тот же флаг снимает порог 512 Б для txt, csv и md на G-1 и QG-1: короткому текстовому файлу хватает 1 Б; у остальных типов порог прежний. |
+
 **Приём идёт на очереди, а не в HTTP-запросе.** Ручка
 `POST /internal/v1/intake` проверяет тело, ставит по задаче на файл в очередь
 `intake` и отвечает `202` — вердикты забираются по
@@ -850,6 +866,8 @@ docker compose exec celery_worker curl -s $QWEN_ENDPOINT/models
 | `NORMALIZER_DELETE_TOMBSTONE_SECONDS` | `21600` | — | Срок надгробия удалённого документа; больше самого долгого разбора с ожиданием в очереди. |
 | `NORMALIZER_API_TOKEN` | пусто | — | Общий токен. У вызывающих он называется `PARSER_API_TOKEN` (RAG) и `VALIDATION_API_TOKEN` (Backend → data_gateway); значение одно. |
 | `NORMALIZER_DELETE_ENABLED` | `false` | `false` | Ручка `DELETE /internal/v1/documents/{s3_fileid}` (`core/document_delete.py`): пишет надгробие `deleted:<doc_id>` в Redis, удаляет строки `documents`/`chunks` (и все строки с тем же `s3_fileid`), решения `intake_decisions`, картинки `assets/<id>/` каждой строки, записи кэша лестницы этого документа (запись тех же байтов — только если их нет у другого документа); результат файла в `req:*:docs` заменяет пустым документом с ошибкой. Разбор того же файла, начатый или поставленный в очередь до удаления, результат не сохраняет (`ingest/tasks.py`). Отказ части ключей S3 — 500 `partial` со списком `failed_keys`. Повтор — 200 `absent`. Выключен — 501. Уборка документов без исходника — `tools/purge_orphans.py` (по умолчанию только список, `--apply` удаляет). |
+| `NORMALIZER_DELETE_RAW_PARSE` | `false` | `false` | Удаление документа убирает и сырой JSON парсера `raw_parse/<doc_id>.json` каждой удалённой строки (и путь из `extra_data.raw_parse_uri`); сбой — `errors.raw_parse`, итог `partial`. Уборка сырых JSON и картинок doc_id, которых нет ни в `documents`, ни в `documents_snapshot_archive`, — `tools/purge_artifact_orphans.py` (по умолчанию сводка, `--apply` удаляет, `--older-than-days 7`, `--ignore-archive`, отказ при 0 живых документов). |
+| `NORMALIZER_KEEP_PAGE_ASSETS` | `true` | `true` | Объявлен, поведение пока не меняет: картинки `assets/<doc_id>/` хранятся после разбора. После разбора их читает только кэш лестницы при попадании (`core/ladder/result_cache.py::_carry_asset`). |
 
 Порядок включения: (1) задать один токен в `NORMALIZER_API_TOKEN`, `PARSER_API_TOKEN`
 у RAG и `VALIDATION_API_TOKEN` у Backend; (2) перевести вложения чата на форму

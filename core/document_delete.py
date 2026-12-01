@@ -14,6 +14,8 @@
 3. копии результата в Redis: поле файла в `req:*:docs` заменяется документом
    с ошибкой без содержимого — счётчики запроса и его мета не трогаются;
 4. картинки MinerU под `assets/<id>/` каждой удалённой строки (`ASSETS_PREFIX`);
+   при `NORMALIZER_DELETE_RAW_PARSE` — и сырой JSON парсера `raw_parse/<id>.json`
+   (`RAW_PARSE_S3_PREFIX` или `extra_data.raw_parse_uri` строки);
 5. записи кэша лестницы (`core/ladder/result_cache.py::drop_for`): записанные
    этим документом — всегда; записи тех же байтов — только если другого
    живого документа с тем же `file_hash` нет.
@@ -28,7 +30,7 @@ import json
 import logging
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from core.config import settings
 from core.db.models import ChunkDB, DocumentDB, IntakeDecisionDB
@@ -113,6 +115,7 @@ class DeleteReport:
     intake_decisions: int = 0
     redis_results: int = 0
     assets: int = 0
+    raw_parse: int = 0
     cache_entries: int = 0
     cache_kept_shared: bool = False
     errors: Dict[str, str] = field(default_factory=dict)
@@ -122,7 +125,7 @@ class DeleteReport:
     def removed_anything(self) -> bool:
         return any((
             self.documents, self.chunks, self.intake_decisions,
-            self.redis_results, self.assets, self.cache_entries,
+            self.redis_results, self.assets, self.raw_parse, self.cache_entries,
         ))
 
     @property
@@ -138,11 +141,15 @@ class DeleteReport:
 
 
 def _drop_rows(session, s3_fileid: str, doc_id: str,
-               report: DeleteReport) -> Tuple[Set[str], Optional[str]]:
-    """Строки БД. Возвращает удалённые doc_id и file_hash документа."""
+               report: DeleteReport) -> Tuple[Set[str], Optional[str], Set[str]]:
+    """
+    Строки БД. Возвращает удалённые doc_id, file_hash документа и пути
+    сырого JSON, записанные в строках (`extra_data.raw_parse_uri`).
+    """
     with session.begin():
         doc_ids = {doc_id}
         file_hash: Optional[str] = None
+        raw_uris: Set[str] = set()
         rows = session.query(DocumentDB).filter(DocumentDB.s3_fileid == s3_fileid).all()
         doc_ids.update(row.id for row in rows)
         own = session.get(DocumentDB, doc_id)
@@ -150,6 +157,10 @@ def _drop_rows(session, s3_fileid: str, doc_id: str,
             if row is not None and row.file_hash:
                 file_hash = row.file_hash
                 break
+        for row in [own] + rows:
+            uri = ((row.extra_data or {}) if row is not None else {}).get("raw_parse_uri")
+            if isinstance(uri, str) and uri:
+                raw_uris.add(uri)
 
         report.chunks = (
             session.query(ChunkDB)
@@ -174,7 +185,7 @@ def _drop_rows(session, s3_fileid: str, doc_id: str,
                 .first()
             )
             report.cache_kept_shared = shared is not None
-    return doc_ids, file_hash
+    return doc_ids, file_hash, raw_uris
 
 
 def scrub_redis(client, s3_fileid: str, doc_id: str) -> int:
@@ -205,6 +216,31 @@ def drop_assets(storage, doc_ids, report: DeleteReport) -> None:
             report.failed_keys.extend(getattr(exc, "failed_keys", []) or [prefix])
 
 
+def raw_parse_uri(doc_id: str) -> str:
+    """Путь сырого JSON парсера, как его пишет `ingest/tasks.py`."""
+    return f"{settings.RAW_PARSE_S3_PREFIX.rstrip('/')}/{doc_id}.json"
+
+
+def drop_raw_parse(storage, doc_ids, report: DeleteReport,
+                   extra_uris: Iterable[str] = ()) -> None:
+    """
+    Сырой JSON парсера каждой удалённой строки. Путь по умолчанию и путь из
+    строки БД (если он другой — префикс меняли) удаляются оба; файла нет —
+    пропуск, сбой — в `errors["raw_parse"]`, как у картинок.
+    """
+    uris = {raw_parse_uri(one) for one in doc_ids} | set(extra_uris)
+    for uri in sorted(uris):
+        try:
+            if not storage.exists(uri):
+                continue
+            storage.delete_file(uri)
+            report.raw_parse += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Удаление: сырой JSON %s не удалён: %s", uri, exc)
+            report.errors["raw_parse"] = type(exc).__name__
+            report.failed_keys.append(uri)
+
+
 def delete_document(
     s3_fileid: str,
     *,
@@ -229,9 +265,10 @@ def delete_document(
 
     doc_ids: Set[str] = {doc_id}
     file_hash: Optional[str] = None
+    raw_uris: Set[str] = set()
     session = session_factory()
     try:
-        doc_ids, file_hash = _drop_rows(session, s3_fileid, doc_id, report)
+        doc_ids, file_hash, raw_uris = _drop_rows(session, s3_fileid, doc_id, report)
     except Exception as exc:  # noqa: BLE001
         logger.error("Удаление %s: строки БД не удалены: %s", doc_id, exc)
         report.errors["database"] = type(exc).__name__
@@ -245,6 +282,8 @@ def delete_document(
         report.errors["redis"] = type(exc).__name__
 
     drop_assets(storage, doc_ids, report)
+    if settings.NORMALIZER_DELETE_RAW_PARSE:
+        drop_raw_parse(storage, doc_ids, report, raw_uris)
 
     if "database" not in report.errors:
         try:
