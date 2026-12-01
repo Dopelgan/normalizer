@@ -166,6 +166,7 @@ def _existing_request(
     operations: Dict[str, str],
     event_id: str = "",
     dialog_id: str = "",
+    drawing_reading: str = "",
 ) -> Optional[Dict[str, Any]]:
     """
     Состояние уже известного запроса, если повтор POST относится к нему же.
@@ -196,6 +197,8 @@ def _existing_request(
         stored_ops == operations
         and (state.get("event_id") or "") == (event_id or "")
         and (state.get("dialog_id") or "") == (dialog_id or "")
+        # Тот же id с другим запросом чтения чертежей — чужой запрос.
+        and (state.get("drawing_reading") or "") == (drawing_reading or "")
     )
     if not same:
         raise HTTPException(
@@ -294,6 +297,7 @@ async def parse_background(request: BackgroundParseRequest):
     existing = await asyncio.to_thread(
         _existing_request, request.request_id, operations,
         event_id=request.event_id,
+        **({"drawing_reading": request.drawing_reading} if request.drawing_reading else {}),
     )
     # Повтор готового запроса — тот же 202 без нового разбора. Статус в
     # подтверждении остаётся "queued": клиент RAG принимает в нём только
@@ -303,6 +307,7 @@ async def parse_background(request: BackgroundParseRequest):
             init_request_state,
             request.request_id, [item.s3_fileid for item in items], common,
             operations=operations, event_id=request.event_id,
+            **({"drawing_reading": request.drawing_reading} if request.drawing_reading else {}),
         )
         phase = drawing_phase(request)
         await asyncio.to_thread(

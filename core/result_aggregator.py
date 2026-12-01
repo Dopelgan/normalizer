@@ -75,9 +75,13 @@ def init_request_state(
     operations: Optional[Dict[str, str]] = None,
     dialog_id: str = "",
     event_id: str = "",
+    drawing_reading: str = "",
 ) -> Dict[str, Any]:
     """
     Создаёт запись о запросе. Возвращает мету.
+
+    `drawing_reading` — запрошенное полное чтение чертежей ("full"); пишется
+    только когда задано: без него мета прежняя.
 
     `operation` — общая операция пакета, если она одна на все файлы;
     `operations` — операция по каждому файлу, когда они разные.
@@ -98,6 +102,8 @@ def init_request_state(
         "total": len(s3_fileids),
         "created_at": time.time(),
     }
+    if drawing_reading:
+        meta["drawing_reading"] = drawing_reading
     pipe = client.pipeline()
     pipe.delete(
         _docs_key(request_id), _start_key(request_id), _published_key(request_id),
@@ -223,6 +229,8 @@ def get_request_state(request_id: str) -> Optional[Dict[str, Any]]:
         "processed": processed,
         "status": compute_status(total, ordered, bool(started)),
         "documents": ordered,
+        # Запрошенное полное чтение чертежей — только у таких запросов.
+        **({"drawing_reading": meta["drawing_reading"]} if meta.get("drawing_reading") else {}),
     }
 
 
