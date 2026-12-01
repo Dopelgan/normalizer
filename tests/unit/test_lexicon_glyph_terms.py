@@ -95,6 +95,7 @@ def test_glyph_only_long_word_allows_two_glyphs():
     ("OptiDin BM63-3C10-4Х/13", "OptiDin BM63-3C10-УХЛ3"),
     ("КЕДР-2,5П-24П-УХ/13/35", "КЕДР-2,5П-24П-УХЛ3/35"),
     ("BM63-1C3-ЧХ/11", "BM63-1C3-УХЛ1"),
+    ("QF1 BM63-3C10-4Х/13, QF2 BM63-1C3-4Х/13.", "QF1 BM63-3C10-УХЛ3, QF2 BM63-1C3-УХЛ3."),
 ])
 def test_climate_code_is_restored(read, fixed):
     text, notes = lexicon_fix.fix_climate(read)
@@ -109,6 +110,8 @@ def test_climate_code_is_restored(read, fixed):
     "Масштаб 4Х/13",                    # не хвост марки: нет дефиса
     "BM63-3C10-4Х/16",                  # категории 6 нет
     "BM63-3C10-4Х/135",                 # за категорией цифра
+    "BM63-3C10-4Х/13,5",                # десятичная дробь
+    "Лист-4Х/12",                       # перед дефисом слово, а не знак марки
 ])
 def test_climate_code_other_forms_untouched(text):
     assert lexicon_fix.fix_climate(text) == (text, [])
