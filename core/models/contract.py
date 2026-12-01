@@ -493,6 +493,11 @@ class DocumentResult(BaseModel):
     # Отпечаток сборки разбора (NORMALIZER_FINGERPRINT_REPARSE):
     # {"release_sha", "settings_sha256"}. Без флага ключа в ответе нет вовсе.
     build_fingerprint: Optional[Dict[str, str]] = None
+    # Двухфазное чтение чертежей (DRAWING_TWO_PHASE): "partial" — листы
+    # прочитаны текстом лестницы и одним штампом, полное чтение отложено;
+    # "full" — выполнено запрошенное полное чтение. ``None`` — прежний разбор
+    # или без чертежей: ключа в ответе нет, старый потребитель видит тот же JSON.
+    drawing_reading: Optional[Literal["partial", "full"]] = None
 
     @field_validator("error", mode="before")
     @classmethod
@@ -502,8 +507,12 @@ class DocumentResult(BaseModel):
     @model_serializer(mode="wrap")
     def _without_unset_fingerprint(self, handler):
         data = handler(self)
-        if isinstance(data, dict) and data.get("build_fingerprint") is None:
-            data.pop("build_fingerprint", None)
+        if isinstance(data, dict):
+            # Необязательные ключи без значения не выводятся: ответ без флагов
+            # байт в байт прежний.
+            for key in ("build_fingerprint", "drawing_reading"):
+                if data.get(key) is None:
+                    data.pop(key, None)
         return data
 
 
