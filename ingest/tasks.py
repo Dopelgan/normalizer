@@ -50,6 +50,7 @@ from core.providers.document_parser_factory import DocumentParserFactory
 from core.providers.file_locator import FileLocator, LocatedFile, SourceFileNotFound
 from core.providers.office_convert import ConversionFailed, ConversionUnavailable
 from core.providers.storage import StorageProviderFactory
+from core.providers import gpu_gate
 from core.repositories import ChunkRepository, DocumentRepository
 from core.result_aggregator import (
     claim_publication,
@@ -353,7 +354,7 @@ PARSE_EXTRA_KEYS = frozenset({
     "text_incomplete", "quality_reprocess", "normalized_content_hash", "parsed_pages_count",
     "total_fragments", "parser", "source_kind", "is_fallback", "needs_review", "raw_parse_uri",
     "last_operation", "chosen_level", "chosen_strategy", "ladder_attempts", "fallback_won",
-    "drawing_route", "degraded", "text_layer_stats", "timings_ms",
+    "drawing_route", "degraded", "text_layer_stats", "timings_ms", "drawing_reading",
 })
 
 
@@ -424,6 +425,9 @@ def build_document_result(
         unread_text_pages=list(extra.get("unread_text_pages") or []),
         build_fingerprint=(extra.get("build_fingerprint")
                            if settings.NORMALIZER_FINGERPRINT_REPARSE else None),
+        # Двухфазное чтение чертежей: повторная выдача называет фазу так же,
+        # как свежий разбор. У прежних записей ключа нет — и в ответе нет.
+        drawing_reading=extra.get("drawing_reading"),
     ).model_dump(mode="json")
 
 
@@ -505,9 +509,17 @@ def process_document(
     dialog_id: str = "",
     event_id: str = "",
     outage_since: float = 0.0,
+    drawing_phase: str = "",
+    hold_count: int = 0,
 ) -> Dict[str, Any]:
     """
     Обрабатывает один файл пакета. Возвращает краткий статус для логов.
+
+    `drawing_phase` — двухфазное чтение чертежей (DRAWING_TWO_PHASE):
+    "partial" — первая фаза (лист — текст лестницы и штамп), "full" —
+    запрошенное полное чтение (вторая фаза). Пусто — разбор как прежде.
+    `hold_count` — сколько раз задача второй фазы переставила себя к концу
+    рабочих часов (DEFERRED_DAY_HOLD); свой счётчик, не max_retries.
 
     `event_id` — идентификатор lifecycle-события, по которому результат
     сопоставляется с исходным событием; в синхронном разборе его нет, там
@@ -517,6 +529,10 @@ def process_document(
     Qwen-VL (PARSE_REQUEUE_ON_OUTAGE); 0 — не заставал.
     """
     mark_started(request_id, s3_fileid)
+    deferred = drawing_phase == "full" and settings.DRAWING_TWO_PHASE
+    if deferred and _hold_for_night(self, request_id, s3_fileid, operation, dialog_id,
+                                    event_id, outage_since, drawing_phase, hold_count):
+        return {"status": "held_until_night", "doc_id": generate_doc_id(s3_fileid)}
     task_started = time.time()
     doc_id = generate_doc_id(s3_fileid)
     storage = StorageProviderFactory.default()
@@ -538,6 +554,10 @@ def process_document(
     deadline_scope.__enter__()
     outage_scope = outage.scope(outage_since)
     outage_scope.__enter__()
+    # Вторая фаза чтения чертежей: вызовы модели — через подпул мест
+    # (GPU_GATE_DEFERRED_VLM_SLOTS_*) и со своим приоритетом.
+    deferred_scope = gpu_gate.deferred_scope(deferred)
+    deferred_state = deferred_scope.__enter__()
 
     try:
         # ------------------------------------------------------ 1. Поиск файла
@@ -610,7 +630,7 @@ def process_document(
                         kwargs={
                             "request_id": request_id, "s3_fileid": s3_fileid,
                             "operation": operation, "dialog_id": dialog_id,
-                            "event_id": event_id,
+                            "event_id": event_id, **_phase_kwargs(drawing_phase),
                         },
                         countdown=PEER_WAIT_SECONDS,
                         queue=(self.request.delivery_info or {}).get("routing_key")
@@ -619,6 +639,9 @@ def process_document(
                     mark_handed_off(request_id, s3_fileid)
                     return {"status": "waiting_for_peer", "doc_id": doc_id}
 
+            # Прошлый разбор записал фазу чтения чертежей: новый разбор обязан
+            # её перезаписать, иначе в extra_data остался бы чужой "partial".
+            had_drawing_reading = document is not None and "drawing_reading" in (document.extra_data or {})
             if document is None:
                 doc_repo.create({
                     "id": doc_id,
@@ -654,11 +677,18 @@ def process_document(
                 cache_hash = result_cache.content_sha256(storage, located.uri)
 
         parser = DocumentParserFactory.get_parser(storage)
+        # Первая фаза чтения чертежей: лестница не пропускает распознавание
+        # растрового чертежа (drawing_route.phase1_keeps_ocr). Пометка — в
+        # копии, только для разбора; без фазы — прежний словарь.
+        parse_metadata = (
+            {**metadata, "drawing_phase": "partial"}
+            if drawing_phase == "partial" and settings.DRAWING_TWO_PHASE else metadata
+        )
         with telemetry.measure(
             "parse.document", doc_id=doc_id, file_type=located.file_type
         ) as span:
             parse_result = result_cache.parse(
-                parser, storage, located.uri, located.file_type, metadata, cache_hash
+                parser, storage, located.uri, located.file_type, parse_metadata, cache_hash
             )
             span["pages"] = parse_result.page_count or len(parse_result.pages())
             span["parser"] = parse_result.parser_name
@@ -680,13 +710,25 @@ def process_document(
         }
 
         with telemetry.measure("parse.drawings", doc_id=doc_id):
-            fragments = DrawingProcessor(storage).enrich_fragments(fragments, metadata)
+            processor = DrawingProcessor(storage)
+            phase1_requested = drawing_phase == "partial" and settings.DRAWING_TWO_PHASE
+            fragments = processor.enrich_fragments(
+                fragments, metadata, **({"phase": "partial"} if phase1_requested else {})
+            )
+            # Первая фаза что-то отложила (листы прочитаны штампом, вырезки
+            # не читались): документ — "partial", сверки с распознаванием нет.
+            phase1 = bool(phase1_requested and getattr(processor, "phase1_deferred", False))
             # Лист, отданный чертёжной ветке авансом (LADDER_DRAWING_OVER_OCR):
             # теперь он прочитан, и объём сверяется с распознаванием заново.
             fragments, restored_flags = drawing_route.settle(
-                fragments, parse_result, metadata, normalizer
+                fragments, parse_result, metadata, normalizer, **({"phase1": True} if phase1 else {})
             )
             flags_by_id.update(restored_flags)
+        drawing_reading = "partial" if phase1 else ("full" if drawing_phase == "full" else None)
+        if deferred_state is not None and deferred_state["starved"]:
+            # Часть вызовов второй фазы не дождалась места до срока: чтение
+            # не полное, RAG попросит его следующей ночью.
+            drawing_reading = "partial"
 
         # Ярлык и его значения — один фрагмент (DOCUMENT_PARTS_MARKUP, по
         # умолчанию выключено). До выдачи идентификаторов и фактов: иначе
@@ -723,8 +765,9 @@ def process_document(
         report = page_report(parse_result)
         warnings = build_warnings(parse_result, report["failed_pages"])
         review_required, drawing_warnings = document_quality(fragments)
-        if (metadata["classification"].get("genre") == "drawing"
+        if (metadata["classification"].get("genre") == "drawing" and not phase1
                 and not any(f.type == "drawing" for f in fragments)):
+            # Первая фаза без прочитанного штампа — лист ждёт полного чтения.
             review_required = True
             drawing_warnings.append("DRAWING_NOT_RECOGNIZED")
         if drawing_route.lost(parse_result):
@@ -883,6 +926,10 @@ def process_document(
                     # Время каждой операции рядом с документом: по нему видно,
                     # где именно он провёл время, без похода в логи воркера.
                     "timings_ms": dict(timings),
+                    # Фаза чтения чертежей (DRAWING_TWO_PHASE). Ключ пишется,
+                    # когда фаза есть или была у прошлого разбора (тогда — None).
+                    **({"drawing_reading": drawing_reading}
+                       if drawing_reading or had_drawing_reading else {}),
                 })
                 document = doc_repo.get(doc_id)
                 doc_metadata = document_to_metadata(document)
@@ -922,6 +969,7 @@ def process_document(
             text_incomplete=text_incomplete,
             unread_text_pages=parse_result.unread_text_pages,
             build_fingerprint=fingerprint,
+            drawing_reading=drawing_reading,
         ).model_dump(mode="json")
         finalize(request_id, s3_fileid, result, dialog_id, event_id)
         # Удаление прошло между сохранением и публикацией: его чистка Redis
@@ -954,6 +1002,7 @@ def process_document(
                     "request_id": request_id, "s3_fileid": s3_fileid,
                     "operation": operation, "dialog_id": dialog_id,
                     "event_id": event_id, "outage_since": since,
+                    **_phase_kwargs(drawing_phase),
                 },
                 countdown=settings.PARSE_OUTAGE_RETRY_SECONDS,
                 queue=(self.request.delivery_info or {}).get("routing_key")
@@ -1001,10 +1050,52 @@ def process_document(
         return {"status": "error", "doc_id": doc_id, "reason": str(exc)}
 
     finally:
+        deferred_scope.__exit__(None, None, None)
         outage_scope.__exit__(None, None, None)
         deadline_scope.__exit__(None, None, None)
         timings_scope.__exit__(None, None, None)
         session.close()
+
+
+def _hold_for_night(task, request_id, s3_fileid, operation, dialog_id, event_id,
+                    outage_since, drawing_phase, hold_count) -> bool:
+    """
+    DEFERRED_DAY_HOLD: задача второй фазы, начавшаяся в рабочие часы,
+    ставит себя заново к их концу (шаг не больше 30 мин) — воркер не стоит
+    весь день в ожидании места. Счётчик свой (`hold_count`), после
+    DEFERRED_DAY_HOLD_MAX задача идёт как есть. True — задача переставлена.
+    """
+    if not settings.DEFERRED_DAY_HOLD or hold_count >= settings.DEFERRED_DAY_HOLD_MAX:
+        return False
+    wait = gpu_gate.seconds_until_free()
+    if wait <= 0:
+        return False
+    countdown = int(min(1800, max(1, wait)))
+    try:
+        process_document.apply_async(
+            kwargs={
+                "request_id": request_id, "s3_fileid": s3_fileid,
+                "operation": operation, "dialog_id": dialog_id, "event_id": event_id,
+                **({"outage_since": outage_since} if outage_since else {}),
+                "drawing_phase": drawing_phase, "hold_count": hold_count + 1,
+            },
+            countdown=countdown,
+            queue=(task.request.delivery_info or {}).get("routing_key")
+            or settings.CELERY_DEFERRED_QUEUE or settings.CELERY_ML_QUEUE,
+        )
+    except Exception as exc:  # noqa: BLE001 — брокер лежит: читаем сейчас
+        logger.error("Вторая фаза %s не отложена до ночи: %s", s3_fileid, exc)
+        return False
+    logger.info("Вторая фаза %s: рабочие часы — повтор через %d с (отложено %d раз)",
+                s3_fileid, countdown, hold_count + 1)
+    mark_handed_off(request_id, s3_fileid)
+    return True
+
+
+def _phase_kwargs(drawing_phase: str) -> Dict[str, Any]:
+    """Фаза чтения чертежей в повторе задачи — только если она есть: без неё
+    сообщение задачи прежнее."""
+    return {"drawing_phase": drawing_phase} if drawing_phase else {}
 
 
 def _mark_error(session, doc_id: str) -> None:

@@ -1479,6 +1479,26 @@ deskewed_page`), та же система, что у `bbox` поля, поэто
 Код: `core/build_fingerprint.py`, `ingest/tasks.py`, `core/drawing_quality.py`,
 `core/drawing_processor.py`, `core/providers/qwen_client.py`. Откат — флаги выключены.
 
+## Двухфазное чтение чертежей (`DRAWING_TWO_PHASE`, 01.12.2026)
+Без флага ничего не меняется: новых ключей нет ни в запросе, ни в ответе.
+- Запрос `POST /internal/v1/parse/background` принимает необязательное
+  `drawing_reading: "full"` — отложенное полное чтение листов-чертежей
+  (вторая фаза; RAG присылает `operation: "update"`). Старый Parser поле
+  игнорирует (`extra="ignore"`).
+- Документ результата получает необязательный ключ `drawing_reading`:
+  `"partial"` — хотя бы один лист прочитан первой фазой (текст лестницы и
+  штамп, без прохода «лист целиком», таблиц и вырезок); `"full"` — выполнено
+  запрошенное полное чтение. Ключа нет — прежний разбор или без чертежей.
+  То же значение лежит в `extra_data.drawing_reading` (ключ разбора,
+  `PARSE_EXTRA_KEYS`).
+- Первая фаза не добавляет предупреждений и пометки деградации: лист
+  поставлен в очередь, а не пропущен (`unread_sheet_pages` пустой).
+- Повтор: сохранённый `"full"` отвечает на последующий `create` первой фазы
+  (без отката к `partial`); сохранённый `"partial"` запрос `"full"` не
+  закрывает (`update` всегда разбирает заново).
+Код: `core/models/contract.py`, `core/models/api.py`, `core/drawing_processor.py`,
+`core/ladder/drawing_route.py`, `ingest/tasks.py`, `ingest/api.py`. Откат — флаг выключен.
+
 ## 9. Удаление документа и токен (25.11.2026)
 
 ### `DELETE /internal/v1/documents/{s3_fileid}`

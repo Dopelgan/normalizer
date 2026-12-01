@@ -53,6 +53,22 @@ logger = logging.getLogger(__name__)
 
 VLM = "vlm"
 MINERU = "mineru"
+# Подпул второй фазы чтения чертежей: берётся вместе с местом VLM.
+VLM_DEFERRED = "vlm_deferred"
+
+
+class DeferredNoSlot(deadline.Cancelled):
+    """
+    Вызов второй фазы не дождался места в подпуле до срока задачи. Без места
+    он не идёт (днём это значило бы читать в рабочие часы): лист бросается
+    как при отмене, и RAG просит его следующей ночью.
+    """
+
+
+# Задача — вторая фаза чтения чертежей (`deferred_scope`); потоки листа
+# наследуют пометку через copy_context. Значение — общий для задачи словарь:
+# `starved` — хоть один вызов не дождался места (итог не полный).
+_deferred: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("gpu_gate_deferred", default=None)
 
 # Ключ в Redis на вид места.
 _KEY = "normalizer:gpu_gate:{kind}"
@@ -141,6 +157,11 @@ def is_busy(now: Optional[datetime] = None) -> bool:
 def limit(kind: str, now: Optional[datetime] = None) -> int:
     """Сколько мест вида `kind` сейчас."""
     busy = is_busy(now)
+    if kind == VLM_DEFERRED:
+        # Ноль — законное значение: днём дочитывание не идёт вовсе.
+        value = (settings.GPU_GATE_DEFERRED_VLM_SLOTS_DAY if busy
+                 else settings.GPU_GATE_DEFERRED_VLM_SLOTS_NIGHT)
+        return max(0, int(value))
     if kind == MINERU:
         value = settings.GPU_GATE_MINERU_SLOTS_DAY if busy else settings.GPU_GATE_MINERU_SLOTS_NIGHT
     else:
@@ -215,6 +236,67 @@ def _waiting_requests() -> float:
     return value
 
 
+@contextmanager
+def deferred_scope(active: bool = True) -> Iterator[Optional[dict]]:
+    """
+    Область задачи второй фазы: её вызовы модели идут через подпул. Отдаёт
+    словарь состояния: `starved` — какой-то вызов остался без места.
+    """
+    if not active:
+        yield None
+        return
+    state = {"starved": False}
+    token = _deferred.set(state)
+    try:
+        yield state
+    finally:
+        _deferred.reset(token)
+
+
+def is_deferred() -> bool:
+    return _deferred.get() is not None
+
+
+def seconds_until_free(now: Optional[datetime] = None) -> float:
+    """Сколько секунд до конца рабочих часов; 0 — сейчас не рабочие часы."""
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    if not is_busy(now):
+        return 0.0
+    _, end = _busy_hours()
+    free = now.replace(hour=end, minute=0, second=0, microsecond=0)
+    if free <= now:
+        from datetime import timedelta
+
+        free += timedelta(days=1)
+    return (free - now).total_seconds()
+
+
+def _deferred_slot(token: str, lease: float) -> bool:
+    """
+    Место в подпуле второй фазы. Ждёт, пока оно освободится (ночью) или пока
+    до срока задачи остаётся меньше аренды — тогда `DeferredNoSlot`: выхода
+    «без места по сроку» у этого пула нет. Redis лежит — False, вызов идёт
+    как у общего пула (без мест).
+    """
+    while True:
+        try:
+            if try_acquire(VLM_DEFERRED, token, lease):
+                return True
+        except Exception as exc:  # noqa: BLE001 — Redis лежит: как у общего пула
+            _fail_open(exc)
+            return False
+        deadline.check_cancelled()
+        left = deadline.remaining()
+        if left is not None and left < lease:
+            logger.warning("Место второй фазы не дождались: до срока задачи %.0f с — лист "
+                           "остаётся до следующей ночи", left)
+            state = _deferred.get()
+            if state is not None:
+                state["starved"] = True
+            raise DeferredNoSlot("нет места второй фазы до срока задачи")
+        time.sleep(_POLL_SECONDS * (1.0 + random.random()))
+
+
 def _yield_to_answers() -> None:
     """Пока у vLLM есть очередь, фоновый вызов ждёт до 30 с, потом идёт."""
     if not settings.GPU_GATE_YIELD_ON_WAITING:
@@ -240,7 +322,11 @@ def slot(kind: str, lease: float) -> Iterator[None]:
     if clock is not None:
         clock.enter()
     held = False
+    deferred_held = False
     try:
+        if kind == VLM and _deferred.get() is not None:
+            # Вторая фаза: сначала место подпула, потом общее место VLM.
+            deferred_held = _deferred_slot(token, lease)
         if kind == VLM:
             _yield_to_answers()
         while True:
@@ -261,6 +347,12 @@ def slot(kind: str, lease: float) -> Iterator[None]:
                                kind, left)
                 break
             time.sleep(_POLL_SECONDS * (1.0 + random.random()))
+    except BaseException:
+        # Отмена во время ожидания общего места: место подпула не держится
+        # до конца аренды.
+        if deferred_held:
+            release(VLM_DEFERRED, token)
+        raise
     finally:
         if clock is not None:
             clock.leave()
@@ -276,6 +368,8 @@ def slot(kind: str, lease: float) -> Iterator[None]:
             clock.end_call()
         if held:
             release(kind, token)
+        if deferred_held:
+            release(VLM_DEFERRED, token)
 
 
 def call(kind: str, lease: float, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

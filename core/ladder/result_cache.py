@@ -156,6 +156,8 @@ NOT_IN_KEY: Tuple[str, ...] = (
     "GPU_GATE_BUSY_HOURS_UTC", "GPU_GATE_ENABLED", "GPU_GATE_MINERU_SLOTS_DAY",
     "GPU_GATE_MINERU_SLOTS_NIGHT", "GPU_GATE_VLM_SLOTS_DAY", "GPU_GATE_VLM_SLOTS_NIGHT",
     "GPU_GATE_YIELD_ON_WAITING",
+    # Вторая фаза чтения чертежей: места и приоритет вызовов, не результат.
+    "GPU_GATE_DEFERRED_VLM_SLOTS_DAY", "GPU_GATE_DEFERRED_VLM_SLOTS_NIGHT", "QWEN_REQUEST_PRIORITY_DEFERRED",
     "PARSE_OUTAGE_MAX_WAIT_SECONDS", "PARSE_REQUEUE_ON_OUTAGE",
     "QWEN_API_KEY", "QWEN_REQUEST_PRIORITY",
     "S3_ACCESS_KEY", "S3_ATTACHMENTS_BUCKET", "S3_BUCKET", "S3_ENDPOINT", "S3_READONLY",
@@ -176,6 +178,9 @@ NOT_IN_KEY: Tuple[str, ...] = (
     # с выключенным флагом ключ не менялся вовсе.
     "DRAWING_LEXICON_FIX", "DRAWING_LEXICON_SIGNERS_PATH", "DRAWING_LEXICON_TERMS_PATH",
     "DRAWING_LEXICON_GOST_PATH", "DRAWING_LEXICON_TERMS_GLYPH_ONLY", "DRAWING_LEXICON_CLIMATE_CODES",
+    # Первая фаза чертежей: в ключ идёт не флаг, а пометка `phase1_ocr` и
+    # только у разбора первой фазы с пропуском распознавания (`cache_key`).
+    "DRAWING_TWO_PHASE",
 )
 
 _ROOT_MODULE = "core.ladder.router"
@@ -294,6 +299,14 @@ def cache_key(file_sha256: str, file_type: str, metadata: Optional[Dict[str, Any
     lexicon = _lexicon_digest()
     if lexicon is not None:
         material["lexicon"] = lexicon
+    from core.ladder import drawing_route
+
+    if drawing_route.phase1_keeps_ocr(metadata):
+        # Первая фаза с уровнями распознавания — другой результат лестницы,
+        # чем у полного чтения (там они пропущены): ключи раздельные, и вторая
+        # фаза не берёт лестницу первой. Без пропуска OCR результаты
+        # одинаковы, ключ общий — вторая фаза берёт его из кэша намеренно.
+        material["phase1_ocr"] = True
     blob = json.dumps(material, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 

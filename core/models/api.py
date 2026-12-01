@@ -1,6 +1,6 @@
 """Модели запросов ручек Parser (контракт RAG <-> Parser)."""
 
-from typing import List
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -46,6 +46,9 @@ class BackgroundParseRequest(BaseModel):
     s3_fileid: List[S3FileId] = Field(default_factory=list)
     operation: Operation = "create"
     files: List[IntakeFile] = Field(default_factory=list)
+    # "full" — отложенное полное чтение чертежей (вторая фаза, присылает RAG
+    # ночью). Без поля — обычный разбор; старый RAG поле не шлёт.
+    drawing_reading: Optional[Literal["full"]] = None
 
     @model_validator(mode="after")
     def _check_not_empty(self) -> "BackgroundParseRequest":

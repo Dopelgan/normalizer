@@ -126,6 +126,29 @@ def skip_ocr_levels(context: DocumentContext, levels: List[int]) -> bool:
     return False
 
 
+def skipped_ocr_levels(context: DocumentContext) -> Tuple[int, ...]:
+    """
+    Какие уровни пропускает растровый чертёж, когда `skip_ocr_levels` да.
+    Первая фаза (DRAWING_TWO_PHASE): лист моделью целиком не читается, и
+    искать документ до второй фазы можно только по распознаванию — уровень 4
+    (Tesseract, процессор) идёт; уровень 6 (повторный MinerU, видеокарта)
+    пропускается и здесь.
+    """
+    if phase1_keeps_ocr(context.metadata):
+        return (6,)
+    return OCR_LEVELS
+
+
+def phase1_keeps_ocr(metadata) -> bool:
+    """
+    Разбор первой фазы двухфазного чтения: уровни распознавания не
+    пропускаются. Только с флагом и только когда задача пометила разбор
+    (`metadata["drawing_phase"] == "partial"`).
+    """
+    return bool(settings.DRAWING_TWO_PHASE and settings.LADDER_SKIP_OCR_ON_RASTER_DRAWING
+                and (metadata or {}).get("drawing_phase") == "partial")
+
+
 def unread_frame_sheet(context: DocumentContext, result: ParseResult) -> bool:
     """
     Лист с рамкой формата, который разбор вернул картинкой, ничего не прочитав.
@@ -202,6 +225,7 @@ def settle(
     parse_result: ParseResult,
     metadata: Dict[str, Any],
     normalizer,
+    phase1: bool = False,
 ) -> Tuple[List[Fragment], Dict[str, Dict[str, Any]]]:
     """
     Сверка после чтения листа моделью. Возвращает фрагменты документа и
@@ -211,7 +235,12 @@ def settle(
     потерял больше допустимого относительно распознавания. Иначе возвращается
     текст распознавания: добавляется к тому, что есть, ничего не заменяя, —
     итог не беднее того, что выдало бы распознавание само.
+
+    `phase1` — первая фаза двухфазного чтения (DRAWING_TWO_PHASE): лист
+    прочитан только штампом, сверять нечего — см. `_settle_phase1`.
     """
+    if phase1:
+        return _settle_phase1(fragments, parse_result, metadata, normalizer)
     reserve = parse_result.fallback_reserve
     if reserve is None:
         return fragments, {}
@@ -344,9 +373,49 @@ def settle(
     return fragments, extra_flags
 
 
+def _settle_phase1(
+    fragments: List[Fragment],
+    parse_result: ParseResult,
+    metadata: Dict[str, Any],
+    normalizer,
+) -> Tuple[List[Fragment], Dict[str, Dict[str, Any]]]:
+    """
+    Первая фаза: текст лестницы (распознавание, текстовый слой) всегда
+    остаётся в документе рядом с фрагментом штампа. Ни пометки деградации,
+    ни предупреждений, ни вызова человека: лист не прочитан плохо, он ждёт
+    полного чтения. Любое новое имя предупреждения потребитель (RAG,
+    `completeness.py`) отправил бы на ручную проверку — каждый лист первой фазы.
+    """
+    outcome: Dict[str, Any] = {"phase1": True, "won": False, "lost": False}
+    parse_result.ladder["drawing_route"] = outcome
+    reserve = parse_result.fallback_reserve
+    parse_result.fallback_reserve = None
+    if reserve is None:
+        return fragments, {}
+    restored, flags = normalizer.normalize_with_flags(reserve, metadata)
+    known = {fragment.fragment_id for fragment in fragments}
+    extra_flags: Dict[str, Dict[str, Any]] = {}
+    for fragment, flag in zip(restored, flags):
+        if fragment.fragment_id in known:
+            continue
+        fragments.append(fragment)
+        extra_flags[fragment.fragment_id] = flag
+    outcome["restored_fragments"] = len(extra_flags)
+    logger.info("Первая фаза %s: текст лестницы оставлен в документе (%s, фрагментов %d)",
+                metadata.get("source_path") or "?", reserve.parser_name, len(extra_flags))
+    return fragments, extra_flags
+
+
+def phase1(parse_result: ParseResult) -> bool:
+    """Лист прочитан первой фазой: исход сверки — не проигрыш, а отсрочка."""
+    return bool((parse_result.ladder or {}).get("drawing_route", {}).get("phase1"))
+
+
 def lost(parse_result: ParseResult) -> bool:
     """Чертёжная ветка получила лист и проиграла сверку: документ не полон."""
-    return (parse_result.ladder or {}).get("drawing_route", {}).get("won") is False
+    route = (parse_result.ladder or {}).get("drawing_route", {})
+    # Первая фаза пишет `won: false`, но не проиграла: лист ждёт полного чтения.
+    return route.get("won") is False and not route.get("phase1")
 
 
 def thinner_kept(parse_result: ParseResult) -> bool:

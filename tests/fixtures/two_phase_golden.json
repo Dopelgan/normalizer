@@ -1,0 +1,1173 @@
+{
+ "crop": {
+  "calls": [
+   "read_sheet",
+   "read_title_block",
+   "read_table"
+  ],
+  "document": {
+   "content_hash": null,
+   "document_metadata": {
+    "doc_id": "doc",
+    "doc_version": null,
+    "language": "ru",
+    "source_path": "",
+    "status": "pending",
+    "updated_at": null
+   },
+   "error": null,
+   "failed_pages": [],
+   "fragments": [
+    {
+     "completeness": 1.0,
+     "completeness_mechanisms": {},
+     "confidence": 0.7,
+     "content": {
+      "formula_mathml": null,
+      "image_ref": null,
+      "parsed_expression": null,
+      "structured_drawing_fields": null,
+      "structured_payload": null,
+      "table_data": null,
+      "text": "Кронштейн АБВГ.123456.001 Сталь 20"
+     },
+     "extracted_facts": [],
+     "fragment_id": "doc-frag-001",
+     "graph_nodes": [],
+     "missing_regions": [],
+     "position": {
+      "bbox": [
+       0.0,
+       0.0,
+       1.0,
+       1.0
+      ],
+      "bbox_exact": false,
+      "offset_reference": "extracted_block_unicode_codepoints_v1",
+      "order": 1,
+      "page": 1,
+      "page_end": null,
+      "page_start": null,
+      "sheet": null,
+      "source_spans": [],
+      "text_offsets_exact": false
+     },
+     "provenance": {
+      "method": "tesseract",
+      "processing_profile_version": null,
+      "source": "raster",
+      "source_file_id": null,
+      "source_page": null,
+      "source_unit_id": null,
+      "strategy_level": 4
+     },
+     "relations": [],
+     "review_required": false,
+     "section_path": [],
+     "section_title": null,
+     "structure_score": null,
+     "type": "text",
+     "warnings": []
+    },
+    {
+     "completeness": null,
+     "completeness_mechanisms": {
+      "geometry_regions": {
+       "coverage": 1.0,
+       "expected": 2,
+       "read": 2
+      },
+      "whole_sheet": {
+       "coverage": null,
+       "reason": "not_independently_measured"
+      }
+     },
+     "confidence": 0.817,
+     "content": {
+      "formula_mathml": null,
+      "image_ref": "assets/doc/sheet.png",
+      "parsed_expression": null,
+      "structured_drawing_fields": [
+       {
+        "bbox": [
+         0.2,
+         0.2,
+         0.3,
+         0.25
+        ],
+        "category": "size",
+        "confidence": 0.75,
+        "confirmed": false,
+        "nature": "executive",
+        "provenance": "detected_from_annotation",
+        "source_of_tolerance": "unknown",
+        "tolerance": null,
+        "unit": "мм",
+        "value": "120"
+       },
+       {
+        "bbox": [
+         0.719,
+         0.8324,
+         0.9865,
+         0.9809
+        ],
+        "category": "title_block",
+        "confidence": 0.85,
+        "confirmed": false,
+        "nature": "executive",
+        "provenance": "detected_from_annotation",
+        "source_of_tolerance": "unknown",
+        "tolerance": null,
+        "unit": "",
+        "value": "Обозначение: АБВГ.123456.001"
+       },
+       {
+        "bbox": [
+         0.719,
+         0.8324,
+         0.9865,
+         0.9809
+        ],
+        "category": "title_block",
+        "confidence": 0.85,
+        "confirmed": false,
+        "nature": "executive",
+        "provenance": "detected_from_annotation",
+        "source_of_tolerance": "unknown",
+        "tolerance": null,
+        "unit": "",
+        "value": "Масса: 12,35"
+       }
+      ],
+      "structured_payload": {
+       "coordinate_reference": "deskewed_page",
+       "detected_count": 3,
+       "layout": {
+        "angle": 0.0,
+        "frame": [
+         0.0125,
+         0.0177,
+         0.9865,
+         0.9809
+        ],
+        "horizontal_lines": 17,
+        "inner_frame": [
+         0.0375,
+         0.0276,
+         0.9805,
+         0.9724
+        ],
+        "regions": [
+         {
+          "bbox": [
+           0.075,
+           0.0707,
+           0.387,
+           0.2822
+          ],
+          "cells": 24,
+          "cols": 4,
+          "kind": "table",
+          "rows": 6
+         },
+         {
+          "bbox": [
+           0.719,
+           0.8324,
+           0.9865,
+           0.9809
+          ],
+          "cells": 16,
+          "cols": 4,
+          "kind": "title_block",
+          "rows": 4
+         }
+        ],
+        "tables": 2,
+        "turn": 0,
+        "vertical_lines": 14
+       },
+       "model": "fake-vl",
+       "recognition_mode": "vision_vlm",
+       "regions_read": 2,
+       "sheet_type": "detail",
+       "tables": [
+        {
+         "bbox": [
+          0.075,
+          0.0707,
+          0.387,
+          0.2822
+         ],
+         "confirmed": false,
+         "headers": [
+          "Поз.",
+          "Наименование"
+         ],
+         "kind": "table",
+         "rows": [
+          [
+           "1",
+           "Болт"
+          ]
+         ],
+         "title": ""
+        }
+       ],
+       "title_block": {
+        "Масса": "12,35",
+        "Обозначение": "АБВГ.123456.001"
+       }
+      },
+      "table_data": null,
+      "text": null
+     },
+     "extracted_facts": [],
+     "fragment_id": "doc-frag-002",
+     "graph_nodes": [],
+     "missing_regions": [],
+     "position": {
+      "bbox": [
+       0.1,
+       0.1,
+       0.6,
+       0.6
+      ],
+      "bbox_exact": false,
+      "offset_reference": "extracted_block_unicode_codepoints_v1",
+      "order": 2,
+      "page": 1,
+      "page_end": 1,
+      "page_start": 1,
+      "sheet": null,
+      "source_spans": [],
+      "text_offsets_exact": false
+     },
+     "provenance": {
+      "method": "vision_plus_vlm",
+      "processing_profile_version": null,
+      "source": "drawing",
+      "source_file_id": null,
+      "source_page": null,
+      "source_unit_id": null,
+      "strategy_level": 7
+     },
+     "relations": [],
+     "review_required": true,
+     "section_path": [],
+     "section_title": null,
+     "structure_score": 1.0,
+     "type": "drawing",
+     "warnings": [
+      "DRAWING_COMPLETENESS_UNKNOWN"
+     ]
+    }
+   ],
+   "mime_type": null,
+   "normalized_content_hash": null,
+   "pages": null,
+   "processed_pages": [],
+   "processing_profile_version": null,
+   "review_required": false,
+   "s3_fileid": "bucket/sheet.png",
+   "schema_version": "2.0",
+   "status": "completed",
+   "text_incomplete": null,
+   "unknown_pages": [],
+   "unread_text_pages": [],
+   "warnings": []
+  }
+ },
+ "defaults": {
+  "calls": [],
+  "document": {
+   "content_hash": null,
+   "document_metadata": {
+    "doc_id": "doc",
+    "doc_version": null,
+    "language": "ru",
+    "source_path": "",
+    "status": "pending",
+    "updated_at": null
+   },
+   "error": null,
+   "failed_pages": [],
+   "fragments": [
+    {
+     "completeness": 1.0,
+     "completeness_mechanisms": {},
+     "confidence": 0.7,
+     "content": {
+      "formula_mathml": null,
+      "image_ref": null,
+      "parsed_expression": null,
+      "structured_drawing_fields": null,
+      "structured_payload": null,
+      "table_data": null,
+      "text": "Кронштейн АБВГ.123456.001 Сталь 20"
+     },
+     "extracted_facts": [],
+     "fragment_id": "doc-frag-001",
+     "graph_nodes": [],
+     "missing_regions": [],
+     "position": {
+      "bbox": [
+       0.0,
+       0.0,
+       1.0,
+       1.0
+      ],
+      "bbox_exact": false,
+      "offset_reference": "extracted_block_unicode_codepoints_v1",
+      "order": 1,
+      "page": 1,
+      "page_end": null,
+      "page_start": null,
+      "sheet": null,
+      "source_spans": [],
+      "text_offsets_exact": false
+     },
+     "provenance": {
+      "method": "tesseract",
+      "processing_profile_version": null,
+      "source": "raster",
+      "source_file_id": null,
+      "source_page": null,
+      "source_unit_id": null,
+      "strategy_level": 4
+     },
+     "relations": [],
+     "review_required": false,
+     "section_path": [],
+     "section_title": null,
+     "structure_score": null,
+     "type": "text",
+     "warnings": []
+    }
+   ],
+   "mime_type": null,
+   "normalized_content_hash": null,
+   "pages": null,
+   "processed_pages": [],
+   "processing_profile_version": null,
+   "review_required": false,
+   "s3_fileid": "bucket/sheet.png",
+   "schema_version": "2.0",
+   "status": "completed",
+   "text_incomplete": null,
+   "unknown_pages": [],
+   "unread_text_pages": [],
+   "warnings": []
+  }
+ },
+ "full": {
+  "calls": [
+   "read_sheet",
+   "transcribe",
+   "read_title_block_fields",
+   "read_side_column",
+   "read_table"
+  ],
+  "document": {
+   "content_hash": null,
+   "document_metadata": {
+    "doc_id": "doc",
+    "doc_version": null,
+    "language": "ru",
+    "source_path": "",
+    "status": "pending",
+    "updated_at": null
+   },
+   "error": null,
+   "failed_pages": [],
+   "fragments": [
+    {
+     "completeness": null,
+     "completeness_mechanisms": {
+      "geometry_regions": {
+       "coverage": 1.0,
+       "expected": 2,
+       "read": 2
+      },
+      "whole_sheet": {
+       "coverage": null,
+       "reason": "not_independently_measured"
+      }
+     },
+     "confidence": 0.817,
+     "content": {
+      "formula_mathml": null,
+      "image_ref": "assets/doc/sheet.png",
+      "parsed_expression": null,
+      "structured_drawing_fields": [
+       {
+        "bbox": [
+         0.2,
+         0.2,
+         0.3,
+         0.25
+        ],
+        "category": "size",
+        "confidence": 0.75,
+        "confirmed": false,
+        "nature": "executive",
+        "provenance": "detected_from_annotation",
+        "source_of_tolerance": "unknown",
+        "tolerance": null,
+        "unit": "мм",
+        "value": "120"
+       },
+       {
+        "bbox": [
+         0.719,
+         0.8324,
+         0.9865,
+         0.9809
+        ],
+        "category": "title_block",
+        "confidence": 0.85,
+        "confirmed": false,
+        "nature": "executive",
+        "provenance": "detected_from_annotation",
+        "source_of_tolerance": "unknown",
+        "tolerance": null,
+        "unit": "",
+        "value": "Обозначение: АБВГ.123456.001"
+       },
+       {
+        "bbox": [
+         0.719,
+         0.8324,
+         0.9865,
+         0.9809
+        ],
+        "category": "title_block",
+        "confidence": 0.85,
+        "confirmed": false,
+        "nature": "executive",
+        "provenance": "detected_from_annotation",
+        "source_of_tolerance": "unknown",
+        "tolerance": null,
+        "unit": "",
+        "value": "Наименование: Кронштейн"
+       }
+      ],
+      "structured_payload": {
+       "coordinate_reference": "deskewed_page",
+       "detected_count": 3,
+       "layout": {
+        "angle": 0.0,
+        "frame": [
+         0.0125,
+         0.0177,
+         0.9865,
+         0.9809
+        ],
+        "horizontal_lines": 17,
+        "inner_frame": [
+         0.0375,
+         0.0276,
+         0.9805,
+         0.9724
+        ],
+        "regions": [
+         {
+          "bbox": [
+           0.075,
+           0.0707,
+           0.387,
+           0.2822
+          ],
+          "cells": 24,
+          "cols": 4,
+          "kind": "table",
+          "rows": 6
+         },
+         {
+          "bbox": [
+           0.719,
+           0.8324,
+           0.9865,
+           0.9809
+          ],
+          "cells": 16,
+          "cols": 4,
+          "kind": "title_block",
+          "rows": 4
+         }
+        ],
+        "tables": 2,
+        "turn": 0,
+        "vertical_lines": 14
+       },
+       "model": "fake-vl",
+       "recognition_mode": "vision_vlm",
+       "regions_read": 2,
+       "sheet_type": "detail",
+       "side_column": {
+        "bbox": [
+         0.0,
+         0.0276,
+         0.0375,
+         0.9724
+        ],
+        "read": false
+       },
+       "tables": [
+        {
+         "bbox": [
+          0.075,
+          0.0707,
+          0.387,
+          0.2822
+         ],
+         "confirmed": false,
+         "headers": [
+          "Поз.",
+          "Наименование"
+         ],
+         "kind": "table",
+         "rows": [
+          [
+           "1",
+           "Болт"
+          ]
+         ],
+         "title": ""
+        }
+       ],
+       "title_block": {
+        "designation": "АБВГ.123456.001",
+        "name": "Кронштейн"
+       },
+       "title_block_bbox": [
+        0.83,
+        0.9089,
+        0.9805,
+        0.9724
+       ],
+       "transcript_line_count": 2
+      },
+      "table_data": null,
+      "text": "Технические требования\n1. Сталь 20"
+     },
+     "extracted_facts": [],
+     "fragment_id": "doc-frag-000",
+     "graph_nodes": [],
+     "missing_regions": [],
+     "position": {
+      "bbox": [
+       0.0,
+       0.0,
+       1.0,
+       1.0
+      ],
+      "bbox_exact": false,
+      "offset_reference": "extracted_block_unicode_codepoints_v1",
+      "order": 0,
+      "page": 1,
+      "page_end": 1,
+      "page_start": 1,
+      "sheet": null,
+      "source_spans": [],
+      "text_offsets_exact": false
+     },
+     "provenance": {
+      "method": "vision_plus_vlm",
+      "processing_profile_version": null,
+      "source": "drawing",
+      "source_file_id": null,
+      "source_page": null,
+      "source_unit_id": null,
+      "strategy_level": 7
+     },
+     "relations": [],
+     "review_required": true,
+     "section_path": [],
+     "section_title": null,
+     "structure_score": 1.0,
+     "type": "drawing",
+     "warnings": [
+      "DRAWING_COMPLETENESS_UNKNOWN"
+     ]
+    },
+    {
+     "completeness": 1.0,
+     "completeness_mechanisms": {},
+     "confidence": 0.7,
+     "content": {
+      "formula_mathml": null,
+      "image_ref": null,
+      "parsed_expression": null,
+      "structured_drawing_fields": null,
+      "structured_payload": null,
+      "table_data": null,
+      "text": "Кронштейн АБВГ.123456.001 Сталь 20"
+     },
+     "extracted_facts": [],
+     "fragment_id": "doc-frag-001",
+     "graph_nodes": [],
+     "missing_regions": [],
+     "position": {
+      "bbox": [
+       0.0,
+       0.0,
+       1.0,
+       1.0
+      ],
+      "bbox_exact": false,
+      "offset_reference": "extracted_block_unicode_codepoints_v1",
+      "order": 1,
+      "page": 1,
+      "page_end": null,
+      "page_start": null,
+      "sheet": null,
+      "source_spans": [],
+      "text_offsets_exact": false
+     },
+     "provenance": {
+      "method": "tesseract",
+      "processing_profile_version": null,
+      "source": "raster",
+      "source_file_id": null,
+      "source_page": null,
+      "source_unit_id": null,
+      "strategy_level": 4
+     },
+     "relations": [],
+     "review_required": false,
+     "section_path": [],
+     "section_title": null,
+     "structure_score": null,
+     "type": "text",
+     "warnings": []
+    }
+   ],
+   "mime_type": null,
+   "normalized_content_hash": null,
+   "pages": null,
+   "processed_pages": [],
+   "processing_profile_version": null,
+   "review_required": false,
+   "s3_fileid": "bucket/sheet.png",
+   "schema_version": "2.0",
+   "status": "completed",
+   "text_incomplete": null,
+   "unknown_pages": [],
+   "unread_text_pages": [],
+   "warnings": []
+  }
+ },
+ "full_crop": {
+  "calls": [
+   "read_sheet",
+   "read_title_block_fields",
+   "read_side_column",
+   "read_table",
+   "read_sheet",
+   "transcribe",
+   "read_title_block_fields",
+   "read_side_column",
+   "read_table"
+  ],
+  "document": {
+   "content_hash": null,
+   "document_metadata": {
+    "doc_id": "doc",
+    "doc_version": null,
+    "language": "ru",
+    "source_path": "",
+    "status": "pending",
+    "updated_at": null
+   },
+   "error": null,
+   "failed_pages": [],
+   "fragments": [
+    {
+     "completeness": null,
+     "completeness_mechanisms": {
+      "geometry_regions": {
+       "coverage": 1.0,
+       "expected": 2,
+       "read": 2
+      },
+      "whole_sheet": {
+       "coverage": null,
+       "reason": "not_independently_measured"
+      }
+     },
+     "confidence": 0.817,
+     "content": {
+      "formula_mathml": null,
+      "image_ref": "assets/doc/sheet.png",
+      "parsed_expression": null,
+      "structured_drawing_fields": [
+       {
+        "bbox": [
+         0.2,
+         0.2,
+         0.3,
+         0.25
+        ],
+        "category": "size",
+        "confidence": 0.75,
+        "confirmed": false,
+        "nature": "executive",
+        "provenance": "detected_from_annotation",
+        "source_of_tolerance": "unknown",
+        "tolerance": null,
+        "unit": "мм",
+        "value": "120"
+       },
+       {
+        "bbox": [
+         0.719,
+         0.8324,
+         0.9865,
+         0.9809
+        ],
+        "category": "title_block",
+        "confidence": 0.85,
+        "confirmed": false,
+        "nature": "executive",
+        "provenance": "detected_from_annotation",
+        "source_of_tolerance": "unknown",
+        "tolerance": null,
+        "unit": "",
+        "value": "Обозначение: АБВГ.123456.001"
+       },
+       {
+        "bbox": [
+         0.719,
+         0.8324,
+         0.9865,
+         0.9809
+        ],
+        "category": "title_block",
+        "confidence": 0.85,
+        "confirmed": false,
+        "nature": "executive",
+        "provenance": "detected_from_annotation",
+        "source_of_tolerance": "unknown",
+        "tolerance": null,
+        "unit": "",
+        "value": "Наименование: Кронштейн"
+       }
+      ],
+      "structured_payload": {
+       "coordinate_reference": "deskewed_page",
+       "detected_count": 3,
+       "layout": {
+        "angle": 0.0,
+        "frame": [
+         0.0125,
+         0.0177,
+         0.9865,
+         0.9809
+        ],
+        "horizontal_lines": 17,
+        "inner_frame": [
+         0.0375,
+         0.0276,
+         0.9805,
+         0.9724
+        ],
+        "regions": [
+         {
+          "bbox": [
+           0.075,
+           0.0707,
+           0.387,
+           0.2822
+          ],
+          "cells": 24,
+          "cols": 4,
+          "kind": "table",
+          "rows": 6
+         },
+         {
+          "bbox": [
+           0.719,
+           0.8324,
+           0.9865,
+           0.9809
+          ],
+          "cells": 16,
+          "cols": 4,
+          "kind": "title_block",
+          "rows": 4
+         }
+        ],
+        "tables": 2,
+        "turn": 0,
+        "vertical_lines": 14
+       },
+       "model": "fake-vl",
+       "recognition_mode": "vision_vlm",
+       "regions_read": 2,
+       "sheet_type": "detail",
+       "side_column": {
+        "bbox": [
+         0.0,
+         0.0276,
+         0.0375,
+         0.9724
+        ],
+        "read": false
+       },
+       "tables": [
+        {
+         "bbox": [
+          0.075,
+          0.0707,
+          0.387,
+          0.2822
+         ],
+         "confirmed": false,
+         "headers": [
+          "Поз.",
+          "Наименование"
+         ],
+         "kind": "table",
+         "rows": [
+          [
+           "1",
+           "Болт"
+          ]
+         ],
+         "title": ""
+        }
+       ],
+       "title_block": {
+        "designation": "АБВГ.123456.001",
+        "name": "Кронштейн"
+       },
+       "title_block_bbox": [
+        0.83,
+        0.9089,
+        0.9805,
+        0.9724
+       ],
+       "transcript_line_count": 2
+      },
+      "table_data": null,
+      "text": "Технические требования\n1. Сталь 20"
+     },
+     "extracted_facts": [],
+     "fragment_id": "doc-frag-000",
+     "graph_nodes": [],
+     "missing_regions": [],
+     "position": {
+      "bbox": [
+       0.0,
+       0.0,
+       1.0,
+       1.0
+      ],
+      "bbox_exact": false,
+      "offset_reference": "extracted_block_unicode_codepoints_v1",
+      "order": 0,
+      "page": 1,
+      "page_end": 1,
+      "page_start": 1,
+      "sheet": null,
+      "source_spans": [],
+      "text_offsets_exact": false
+     },
+     "provenance": {
+      "method": "vision_plus_vlm",
+      "processing_profile_version": null,
+      "source": "drawing",
+      "source_file_id": null,
+      "source_page": null,
+      "source_unit_id": null,
+      "strategy_level": 7
+     },
+     "relations": [],
+     "review_required": true,
+     "section_path": [],
+     "section_title": null,
+     "structure_score": 1.0,
+     "type": "drawing",
+     "warnings": [
+      "DRAWING_COMPLETENESS_UNKNOWN"
+     ]
+    },
+    {
+     "completeness": 1.0,
+     "completeness_mechanisms": {},
+     "confidence": 0.7,
+     "content": {
+      "formula_mathml": null,
+      "image_ref": null,
+      "parsed_expression": null,
+      "structured_drawing_fields": null,
+      "structured_payload": null,
+      "table_data": null,
+      "text": "Кронштейн АБВГ.123456.001 Сталь 20"
+     },
+     "extracted_facts": [],
+     "fragment_id": "doc-frag-001",
+     "graph_nodes": [],
+     "missing_regions": [],
+     "position": {
+      "bbox": [
+       0.0,
+       0.0,
+       1.0,
+       1.0
+      ],
+      "bbox_exact": false,
+      "offset_reference": "extracted_block_unicode_codepoints_v1",
+      "order": 1,
+      "page": 1,
+      "page_end": null,
+      "page_start": null,
+      "sheet": null,
+      "source_spans": [],
+      "text_offsets_exact": false
+     },
+     "provenance": {
+      "method": "tesseract",
+      "processing_profile_version": null,
+      "source": "raster",
+      "source_file_id": null,
+      "source_page": null,
+      "source_unit_id": null,
+      "strategy_level": 4
+     },
+     "relations": [],
+     "review_required": false,
+     "section_path": [],
+     "section_title": null,
+     "structure_score": null,
+     "type": "text",
+     "warnings": []
+    },
+    {
+     "completeness": null,
+     "completeness_mechanisms": {
+      "geometry_regions": {
+       "coverage": 1.0,
+       "expected": 2,
+       "read": 2
+      },
+      "whole_sheet": {
+       "coverage": null,
+       "reason": "not_independently_measured"
+      }
+     },
+     "confidence": 0.817,
+     "content": {
+      "formula_mathml": null,
+      "image_ref": "assets/doc/sheet.png",
+      "parsed_expression": null,
+      "structured_drawing_fields": [
+       {
+        "bbox": [
+         0.2,
+         0.2,
+         0.3,
+         0.25
+        ],
+        "category": "size",
+        "confidence": 0.75,
+        "confirmed": false,
+        "nature": "executive",
+        "provenance": "detected_from_annotation",
+        "source_of_tolerance": "unknown",
+        "tolerance": null,
+        "unit": "мм",
+        "value": "120"
+       },
+       {
+        "bbox": [
+         0.719,
+         0.8324,
+         0.9865,
+         0.9809
+        ],
+        "category": "title_block",
+        "confidence": 0.85,
+        "confirmed": false,
+        "nature": "executive",
+        "provenance": "detected_from_annotation",
+        "source_of_tolerance": "unknown",
+        "tolerance": null,
+        "unit": "",
+        "value": "Обозначение: АБВГ.123456.001"
+       },
+       {
+        "bbox": [
+         0.719,
+         0.8324,
+         0.9865,
+         0.9809
+        ],
+        "category": "title_block",
+        "confidence": 0.85,
+        "confirmed": false,
+        "nature": "executive",
+        "provenance": "detected_from_annotation",
+        "source_of_tolerance": "unknown",
+        "tolerance": null,
+        "unit": "",
+        "value": "Наименование: Кронштейн"
+       }
+      ],
+      "structured_payload": {
+       "coordinate_reference": "deskewed_page",
+       "detected_count": 3,
+       "layout": {
+        "angle": 0.0,
+        "frame": [
+         0.0125,
+         0.0177,
+         0.9865,
+         0.9809
+        ],
+        "horizontal_lines": 17,
+        "inner_frame": [
+         0.0375,
+         0.0276,
+         0.9805,
+         0.9724
+        ],
+        "regions": [
+         {
+          "bbox": [
+           0.075,
+           0.0707,
+           0.387,
+           0.2822
+          ],
+          "cells": 24,
+          "cols": 4,
+          "kind": "table",
+          "rows": 6
+         },
+         {
+          "bbox": [
+           0.719,
+           0.8324,
+           0.9865,
+           0.9809
+          ],
+          "cells": 16,
+          "cols": 4,
+          "kind": "title_block",
+          "rows": 4
+         }
+        ],
+        "tables": 2,
+        "turn": 0,
+        "vertical_lines": 14
+       },
+       "model": "fake-vl",
+       "recognition_mode": "vision_vlm",
+       "regions_read": 2,
+       "sheet_type": "detail",
+       "side_column": {
+        "bbox": [
+         0.0,
+         0.0276,
+         0.0375,
+         0.9724
+        ],
+        "read": false
+       },
+       "tables": [
+        {
+         "bbox": [
+          0.075,
+          0.0707,
+          0.387,
+          0.2822
+         ],
+         "confirmed": false,
+         "headers": [
+          "Поз.",
+          "Наименование"
+         ],
+         "kind": "table",
+         "rows": [
+          [
+           "1",
+           "Болт"
+          ]
+         ],
+         "title": ""
+        }
+       ],
+       "title_block": {
+        "designation": "АБВГ.123456.001",
+        "name": "Кронштейн"
+       },
+       "title_block_bbox": [
+        0.83,
+        0.9089,
+        0.9805,
+        0.9724
+       ]
+      },
+      "table_data": null,
+      "text": null
+     },
+     "extracted_facts": [],
+     "fragment_id": "doc-frag-002",
+     "graph_nodes": [],
+     "missing_regions": [],
+     "position": {
+      "bbox": [
+       0.1,
+       0.1,
+       0.6,
+       0.6
+      ],
+      "bbox_exact": false,
+      "offset_reference": "extracted_block_unicode_codepoints_v1",
+      "order": 2,
+      "page": 1,
+      "page_end": 1,
+      "page_start": 1,
+      "sheet": null,
+      "source_spans": [],
+      "text_offsets_exact": false
+     },
+     "provenance": {
+      "method": "vision_plus_vlm",
+      "processing_profile_version": null,
+      "source": "drawing",
+      "source_file_id": null,
+      "source_page": null,
+      "source_unit_id": null,
+      "strategy_level": 7
+     },
+     "relations": [],
+     "review_required": true,
+     "section_path": [],
+     "section_title": null,
+     "structure_score": 1.0,
+     "type": "drawing",
+     "warnings": [
+      "DRAWING_COMPLETENESS_UNKNOWN"
+     ]
+    }
+   ],
+   "mime_type": null,
+   "normalized_content_hash": null,
+   "pages": null,
+   "processed_pages": [],
+   "processing_profile_version": null,
+   "review_required": false,
+   "s3_fileid": "bucket/sheet.png",
+   "schema_version": "2.0",
+   "status": "completed",
+   "text_incomplete": null,
+   "unknown_pages": [],
+   "unread_text_pages": [],
+   "warnings": []
+  }
+ }
+}

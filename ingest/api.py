@@ -92,6 +92,35 @@ def parse_queue(interactive: bool) -> str:
     return settings.CELERY_ML_QUEUE
 
 
+def drawing_phase(request: BackgroundParseRequest) -> str:
+    """
+    Фаза чтения чертежей фонового запроса (DRAWING_TWO_PHASE).
+
+    "full" — запрошено полное чтение (вторая фаза от RAG); называется в
+    ответе всегда, чтобы RAG закрыл отложенный лист и после отката флага.
+    "partial" — первая фаза: только с флагом и только у запроса RAG с
+    событием жизненного цикла. У цепочки приёма (Data Gateway -> Quality
+    Gate -> Parser) события нет, и первой фазой она не читается: второй
+    фазы для неё никто не закажет. Пусто — разбор как прежде.
+    """
+    if request.drawing_reading == "full":
+        return "full"
+    if settings.DRAWING_TWO_PHASE and request.event_id:
+        return "partial"
+    return ""
+
+
+def background_queue(phase: str) -> str:
+    """
+    Очередь фонового разбора: полное чтение чертежей — в CELERY_DEFERRED_QUEUE
+    (только с DRAWING_TWO_PHASE и заданной очередью), чтобы свежий приём на
+    ml_gpu не ждал за ночным дочитыванием. Иначе — как прежде.
+    """
+    if phase == "full" and settings.DRAWING_TWO_PHASE and settings.CELERY_DEFERRED_QUEUE:
+        return settings.CELERY_DEFERRED_QUEUE
+    return parse_queue(interactive=False)
+
+
 def _dispatch(
     request_id: str,
     items: List[IntakeFile],
@@ -99,6 +128,7 @@ def _dispatch(
     event_id: str = "",
     *,
     queue: str,
+    drawing_phase: str = "",
 ) -> None:
     """
     Ставит по задаче на каждый файл пакета — со своей операцией.
@@ -119,6 +149,9 @@ def _dispatch(
                 "operation": item.operation,
                 "dialog_id": dialog_id,
                 "event_id": event_id,
+                # Фаза чтения чертежей — только если она есть: без флага
+                # сообщение задачи прежнее.
+                **({"drawing_phase": drawing_phase} if drawing_phase else {}),
             },
             queue=queue,
         )
@@ -133,6 +166,7 @@ def _existing_request(
     operations: Dict[str, str],
     event_id: str = "",
     dialog_id: str = "",
+    drawing_reading: str = "",
 ) -> Optional[Dict[str, Any]]:
     """
     Состояние уже известного запроса, если повтор POST относится к нему же.
@@ -163,6 +197,8 @@ def _existing_request(
         stored_ops == operations
         and (state.get("event_id") or "") == (event_id or "")
         and (state.get("dialog_id") or "") == (dialog_id or "")
+        # Тот же id с другим запросом чтения чертежей — чужой запрос.
+        and (state.get("drawing_reading") or "") == (drawing_reading or "")
     )
     if not same:
         raise HTTPException(
@@ -261,6 +297,7 @@ async def parse_background(request: BackgroundParseRequest):
     existing = await asyncio.to_thread(
         _existing_request, request.request_id, operations,
         event_id=request.event_id,
+        **({"drawing_reading": request.drawing_reading} if request.drawing_reading else {}),
     )
     # Повтор готового запроса — тот же 202 без нового разбора. Статус в
     # подтверждении остаётся "queued": клиент RAG принимает в нём только
@@ -270,10 +307,13 @@ async def parse_background(request: BackgroundParseRequest):
             init_request_state,
             request.request_id, [item.s3_fileid for item in items], common,
             operations=operations, event_id=request.event_id,
+            **({"drawing_reading": request.drawing_reading} if request.drawing_reading else {}),
         )
+        phase = drawing_phase(request)
         await asyncio.to_thread(
             _dispatch, request.request_id, items, "", request.event_id,
-            queue=parse_queue(interactive=False),
+            queue=background_queue(phase),
+            **({"drawing_phase": phase} if phase else {}),
         )
 
     return BackgroundAcceptedResponse(
