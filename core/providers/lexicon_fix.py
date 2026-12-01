@@ -719,7 +719,10 @@ def settings_digest() -> Optional[str]:
                     settings.DRAWING_LEXICON_GOST_PATH))
     # Режимы правки меняют результат при тех же списках; выключенные отпечаток не трогают.
     modes = [name for name, on in (("terms_glyph_only", settings.DRAWING_LEXICON_TERMS_GLYPH_ONLY),
-                                   ("climate_codes", settings.DRAWING_LEXICON_CLIMATE_CODES)) if on]
+                                   ("climate_codes", settings.DRAWING_LEXICON_CLIMATE_CODES),
+                                   # Марка проволоки тоже меняет результат: без неё в отпечатке
+                                   # включение флага брало бы из кэша ответы без правки.
+                                   ("weld_wire", _weld_wire_enabled())) if on]
     if not modes:
         return lists
     return hashlib.sha256("|".join([lists] + modes).encode("utf-8")).hexdigest()

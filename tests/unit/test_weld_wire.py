@@ -33,3 +33,12 @@ def test_flag_gates_the_fix_in_values(monkeypatch):
     monkeypatch.setattr(settings, "DRAWING_LEXICON_WELD_WIRE", True)
     value, _, notes = lf._fix_value("Св-04Х19Н10М3", "other", False, "material", lexicon)
     assert value == "Св-04Х19Н11М3" and notes[0]["kind"] == lf.WELD_WIRE
+
+
+def test_weld_wire_changes_lexicon_cache_digest(monkeypatch):
+    # Флаг меняет результат правки — значит и отпечаток для ключа кэша.
+    monkeypatch.setattr(settings, "DRAWING_LEXICON_FIX", True)
+    monkeypatch.setattr(settings, "DRAWING_LEXICON_WELD_WIRE", False)
+    off = lf.settings_digest()
+    monkeypatch.setattr(settings, "DRAWING_LEXICON_WELD_WIRE", True)
+    assert lf.settings_digest() != off
