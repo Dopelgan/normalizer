@@ -50,6 +50,7 @@ from core.providers.document_parser_factory import DocumentParserFactory
 from core.providers.file_locator import FileLocator, LocatedFile, SourceFileNotFound
 from core.providers.office_convert import ConversionFailed, ConversionUnavailable
 from core.providers.storage import StorageProviderFactory
+from core.providers import gpu_gate
 from core.repositories import ChunkRepository, DocumentRepository
 from core.result_aggregator import (
     claim_publication,
@@ -509,6 +510,7 @@ def process_document(
     event_id: str = "",
     outage_since: float = 0.0,
     drawing_phase: str = "",
+    hold_count: int = 0,
 ) -> Dict[str, Any]:
     """
     Обрабатывает один файл пакета. Возвращает краткий статус для логов.
@@ -516,6 +518,8 @@ def process_document(
     `drawing_phase` — двухфазное чтение чертежей (DRAWING_TWO_PHASE):
     "partial" — первая фаза (лист — текст лестницы и штамп), "full" —
     запрошенное полное чтение (вторая фаза). Пусто — разбор как прежде.
+    `hold_count` — сколько раз задача второй фазы переставила себя к концу
+    рабочих часов (DEFERRED_DAY_HOLD); свой счётчик, не max_retries.
 
     `event_id` — идентификатор lifecycle-события, по которому результат
     сопоставляется с исходным событием; в синхронном разборе его нет, там
@@ -525,6 +529,10 @@ def process_document(
     Qwen-VL (PARSE_REQUEUE_ON_OUTAGE); 0 — не заставал.
     """
     mark_started(request_id, s3_fileid)
+    deferred = drawing_phase == "full" and settings.DRAWING_TWO_PHASE
+    if deferred and _hold_for_night(self, request_id, s3_fileid, operation, dialog_id,
+                                    event_id, outage_since, drawing_phase, hold_count):
+        return {"status": "held_until_night", "doc_id": generate_doc_id(s3_fileid)}
     task_started = time.time()
     doc_id = generate_doc_id(s3_fileid)
     storage = StorageProviderFactory.default()
@@ -546,6 +554,10 @@ def process_document(
     deadline_scope.__enter__()
     outage_scope = outage.scope(outage_since)
     outage_scope.__enter__()
+    # Вторая фаза чтения чертежей: вызовы модели — через подпул мест
+    # (GPU_GATE_DEFERRED_VLM_SLOTS_*) и со своим приоритетом.
+    deferred_scope = gpu_gate.deferred_scope(deferred)
+    deferred_state = deferred_scope.__enter__()
 
     try:
         # ------------------------------------------------------ 1. Поиск файла
@@ -713,6 +725,10 @@ def process_document(
             )
             flags_by_id.update(restored_flags)
         drawing_reading = "partial" if phase1 else ("full" if drawing_phase == "full" else None)
+        if deferred_state is not None and deferred_state["starved"]:
+            # Часть вызовов второй фазы не дождалась места до срока: чтение
+            # не полное, RAG попросит его следующей ночью.
+            drawing_reading = "partial"
 
         # Ярлык и его значения — один фрагмент (DOCUMENT_PARTS_MARKUP, по
         # умолчанию выключено). До выдачи идентификаторов и фактов: иначе
@@ -1034,10 +1050,46 @@ def process_document(
         return {"status": "error", "doc_id": doc_id, "reason": str(exc)}
 
     finally:
+        deferred_scope.__exit__(None, None, None)
         outage_scope.__exit__(None, None, None)
         deadline_scope.__exit__(None, None, None)
         timings_scope.__exit__(None, None, None)
         session.close()
+
+
+def _hold_for_night(task, request_id, s3_fileid, operation, dialog_id, event_id,
+                    outage_since, drawing_phase, hold_count) -> bool:
+    """
+    DEFERRED_DAY_HOLD: задача второй фазы, начавшаяся в рабочие часы,
+    ставит себя заново к их концу (шаг не больше 30 мин) — воркер не стоит
+    весь день в ожидании места. Счётчик свой (`hold_count`), после
+    DEFERRED_DAY_HOLD_MAX задача идёт как есть. True — задача переставлена.
+    """
+    if not settings.DEFERRED_DAY_HOLD or hold_count >= settings.DEFERRED_DAY_HOLD_MAX:
+        return False
+    wait = gpu_gate.seconds_until_free()
+    if wait <= 0:
+        return False
+    countdown = int(min(1800, max(1, wait)))
+    try:
+        process_document.apply_async(
+            kwargs={
+                "request_id": request_id, "s3_fileid": s3_fileid,
+                "operation": operation, "dialog_id": dialog_id, "event_id": event_id,
+                **({"outage_since": outage_since} if outage_since else {}),
+                "drawing_phase": drawing_phase, "hold_count": hold_count + 1,
+            },
+            countdown=countdown,
+            queue=(task.request.delivery_info or {}).get("routing_key")
+            or settings.CELERY_DEFERRED_QUEUE or settings.CELERY_ML_QUEUE,
+        )
+    except Exception as exc:  # noqa: BLE001 — брокер лежит: читаем сейчас
+        logger.error("Вторая фаза %s не отложена до ночи: %s", s3_fileid, exc)
+        return False
+    logger.info("Вторая фаза %s: рабочие часы — повтор через %d с (отложено %d раз)",
+                s3_fileid, countdown, hold_count + 1)
+    mark_handed_off(request_id, s3_fileid)
+    return True
 
 
 def _phase_kwargs(drawing_phase: str) -> Dict[str, Any]:

@@ -1508,11 +1508,27 @@ class Settings(BaseSettings):
     GPU_GATE_MINERU_SLOTS_NIGHT: int = 6
     GPU_GATE_BUSY_HOURS_UTC: str = "4-13"
     GPU_GATE_YIELD_ON_WAITING: bool = True
+    # Подпул мест модели для второй фазы чтения чертежей (DRAWING_TWO_PHASE,
+    # запрос `drawing_reading="full"`): вызов берёт место и здесь, и в общем
+    # пуле VLM. Днём 0 — дочитывание ответам не мешает вовсе; без места
+    # «по сроку» такой вызов не идёт: лист остаётся непрочитанным, и RAG
+    # просит его следующей ночью. Только вместе с GPU_GATE_ENABLED.
+    GPU_GATE_DEFERRED_VLM_SLOTS_DAY: int = 0
+    GPU_GATE_DEFERRED_VLM_SLOTS_NIGHT: int = 6
+    # Отложенная задача, начавшаяся в рабочие часы (GPU_GATE_BUSY_HOURS_UTC),
+    # переставляет себя к их концу (шаг не больше 30 мин, свой счётчик, не
+    # max_retries): иначе воркер очереди дочитывания весь день ждал бы места.
+    DEFERRED_DAY_HOLD: bool = False
+    # Сколько раз задача может отложить себя так (потом идёт как есть).
+    DEFERRED_DAY_HOLD_MAX: int = 48
     # Приоритет запроса Qwen-VL в vLLM (поле `priority`; меньше — раньше).
     # Не задан — поле не отправляется. vLLM принимает его только с
     # `--scheduling-policy priority`, иначе отвечает 400: задавать вместе.
     # В ключ кэша ответов поле не входит.
     QWEN_REQUEST_PRIORITY: Optional[int] = None
+    # Приоритет вызовов второй фазы чтения чертежей (больше — позже). Не
+    # задан — как у остальных вызовов. В ключ кэша не входит.
+    QWEN_REQUEST_PRIORITY_DEFERRED: Optional[int] = None
     # Режим сегментации страницы Tesseract (`--psm`) для полного OCR.
     # 6 — «страница это один однородный блок», значение сегодняшнего кода
     # (`PSM_BLOCK` в core/providers/tesseract_fallback.py). На чертёжном

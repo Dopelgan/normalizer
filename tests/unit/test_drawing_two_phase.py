@@ -525,7 +525,10 @@ def test_phase1_router_keeps_ocr_levels(monkeypatch):
     # Полное чтение (вторая фаза, обычный разбор) — прежний пропуск.
     assert _router_levels({}) == [5]
     # Первая фаза: распознавание растрового чертежа идёт.
-    assert 4 in _router_levels({"drawing_phase": "partial"})
+    # Первая фаза: распознавание (уровень 4, процессор) идёт, повторный
+    # MinerU (уровень 6, видеокарта) — нет.
+    levels = _router_levels({"drawing_phase": "partial"})
+    assert 4 in levels and 6 not in levels
 
 
 def test_phase1_ladder_cache_key_separate(monkeypatch):
@@ -582,3 +585,127 @@ def test_api_resend_with_other_drawing_reading_conflicts(fake_redis, mocker):
         put_document_result("rq-2", "b/a.pdf", _doc(drawing_reading="full").model_dump(mode="json"))
         assert client.post("/internal/v1/parse/background", json=body | {"request_id": "rq-2"}).status_code == 409
         assert client.post("/internal/v1/parse/background", json=full).status_code == 202
+
+
+# --- N4: подпул мест второй фазы, приоритет, ожидание ночи ------------------
+
+from datetime import datetime, timezone  # noqa: E402
+
+from core import deadline  # noqa: E402
+from core.providers import gpu_gate  # noqa: E402
+
+DAY = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+NIGHT = datetime(2026, 12, 1, 20, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    fakeredis = pytest.importorskip("fakeredis")
+    client = fakeredis.FakeRedis()
+    gpu_gate.set_client(client)
+    monkeypatch.setattr(settings, "GPU_GATE_ENABLED", True)
+    monkeypatch.setattr(settings, "GPU_GATE_YIELD_ON_WAITING", False)
+    monkeypatch.setattr(gpu_gate, "_POLL_SECONDS", 0.01)
+    yield client
+    gpu_gate.set_client(None)
+
+
+def test_deferred_limit_day_zero_night_six():
+    assert gpu_gate.limit(gpu_gate.VLM_DEFERRED, DAY) == 0
+    assert gpu_gate.limit(gpu_gate.VLM_DEFERRED, NIGHT) == 6
+    # Общий пул по-прежнему не меньше одного.
+    assert gpu_gate.limit(gpu_gate.VLM, DAY) >= 1
+
+
+def test_ordinary_call_does_not_touch_deferred_pool(gate):
+    with gpu_gate.slot(gpu_gate.VLM, lease=5):
+        assert gpu_gate.holders(gpu_gate.VLM) == 1
+        assert gpu_gate.holders(gpu_gate.VLM_DEFERRED) == 0
+
+
+def test_deferred_call_holds_both_pools_at_night(gate, monkeypatch):
+    monkeypatch.setattr(gpu_gate, "is_busy", lambda now=None: False)
+    with gpu_gate.deferred_scope() as state:
+        with gpu_gate.slot(gpu_gate.VLM, lease=5):
+            assert gpu_gate.holders(gpu_gate.VLM) == 1
+            assert gpu_gate.holders(gpu_gate.VLM_DEFERRED) == 1
+    assert gpu_gate.holders(gpu_gate.VLM_DEFERRED) == 0
+    assert state["starved"] is False
+
+
+def test_deferred_has_no_escape_near_deadline(gate, monkeypatch):
+    # Днём мест подпула 0: у срока задачи вызов не идёт без места, а бросает лист.
+    monkeypatch.setattr(gpu_gate, "is_busy", lambda now=None: True)
+    ran = []
+    with deadline.scope(3), gpu_gate.deferred_scope() as state:
+        with pytest.raises(gpu_gate.DeferredNoSlot):
+            with gpu_gate.slot(gpu_gate.VLM, lease=10):
+                ran.append(1)
+    assert ran == [] and state["starved"] is True
+    assert isinstance(gpu_gate.DeferredNoSlot(), deadline.Cancelled)
+    # Общий пул у срока задачи по-прежнему идёт без места.
+    with deadline.scope(3):
+        with gpu_gate.slot(gpu_gate.VLM, lease=10):
+            ran.append(2)
+    assert ran == [2]
+
+
+def test_deferred_priority(monkeypatch):
+    from tests.unit.test_gpu_gate import Session, _client, _image
+
+    monkeypatch.setattr(settings, "QWEN_REQUEST_PRIORITY", 1)
+    monkeypatch.setattr(settings, "QWEN_REQUEST_PRIORITY_DEFERRED", 9)
+    session = Session()
+    _client(session).transcribe(_image())
+    with gpu_gate.deferred_scope():
+        _client(session).transcribe(_image())
+    assert [body["priority"] for body in session.bodies] == [1, 9]
+    # Не задан — вторая фаза с общим приоритетом.
+    monkeypatch.setattr(settings, "QWEN_REQUEST_PRIORITY_DEFERRED", None)
+    with gpu_gate.deferred_scope():
+        _client(session).transcribe(_image())
+    assert session.bodies[-1]["priority"] == 1
+
+
+def test_seconds_until_free():
+    assert gpu_gate.seconds_until_free(NIGHT) == 0
+    assert gpu_gate.seconds_until_free(DAY) == 5 * 3600
+
+
+def test_task_day_hold(phased, monkeypatch, mocker):
+    apply = mocker.patch.object(tasks.process_document, "apply_async")
+    monkeypatch.setattr(settings, "DRAWING_TWO_PHASE", True)
+    monkeypatch.setattr(tasks.gpu_gate, "seconds_until_free", lambda now=None: 7200.0)
+    # Без флага — разбор сразу.
+    init_request_state("th-1", ["file-tp"])
+    assert process_doc("th-1", operation="update", drawing_phase="full")["status"] == "success"
+    monkeypatch.setattr(settings, "DEFERRED_DAY_HOLD", True)
+    init_request_state("th-2", ["file-tp"])
+    assert process_doc("th-2", operation="update", drawing_phase="full")["status"] == "held_until_night"
+    call = apply.call_args.kwargs
+    assert call["countdown"] == 1800 and call["kwargs"]["hold_count"] == 1
+    assert call["kwargs"]["drawing_phase"] == "full"
+    # Первая фаза и обычный разбор не откладываются; предел счётчика — идёт как есть.
+    init_request_state("th-3", ["file-tp"])
+    assert process_doc("th-3", operation="update")["status"] == "success"
+    init_request_state("th-4", ["file-tp"])
+    assert process_doc("th-4", operation="update", drawing_phase="full",
+                       hold_count=settings.DEFERRED_DAY_HOLD_MAX)["status"] == "success"
+    assert apply.call_count == 1
+
+
+def test_task_starved_deferred_is_partial(pipeline, monkeypatch):
+    monkeypatch.setattr(settings, "DRAWING_TWO_PHASE", True)
+
+    def enrich(self, fragments, metadata, phase=None):
+        # Вызов модели второй фазы не дождался места.
+        with pytest.raises(gpu_gate.DeferredNoSlot):
+            with deadline.scope(0.0):
+                gpu_gate._deferred.get()["starved"] = True
+                raise gpu_gate.DeferredNoSlot("нет места")
+        return fragments
+
+    monkeypatch.setattr(tasks.DrawingProcessor, "enrich_fragments", enrich)
+    init_request_state("ts-1", ["file-tp"])
+    process_doc("ts-1", operation="update", drawing_phase="full")
+    assert _document("ts-1")["drawing_reading"] == "partial"

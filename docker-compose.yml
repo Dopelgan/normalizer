@@ -186,6 +186,51 @@ services:
       - public_net
 
   # ============================================
+  # 4B. ВОРКЕР ВТОРОЙ ФАЗЫ ЧТЕНИЯ ЧЕРТЕЖЕЙ (по умолчанию не стартует)
+  # ============================================
+  # Полное чтение листов, отложенное первой фазой (DRAWING_TWO_PHASE,
+  # запросы `drawing_reading="full"` в CELERY_DEFERRED_QUEUE). Своя очередь —
+  # свежий приём на ml_gpu не ждёт за ночным дочитыванием. Запуск — только
+  # явно: `docker compose --profile deferred up -d celery_deferred_worker`.
+  # Места модели — подпул GPU_GATE_DEFERRED_VLM_SLOTS_*, приоритет vLLM —
+  # QWEN_REQUEST_PRIORITY_DEFERRED (оба из .env, код выбирает их сам).
+  celery_deferred_worker:
+    <<: [*defaults, *app-env]
+    profiles: ["deferred"]
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    command: >
+      celery -A core.celery_app worker
+      --loglevel=info
+      --concurrency=${DEFERRED_WORKER_CONCURRENCY:-1}
+      -Q ${CELERY_DEFERRED_QUEUE:-ml_gpu_deferred}
+      --time-limit=${CELERY_TASK_TIME_LIMIT:-600}
+      --soft-time-limit=${CELERY_TASK_SOFT_TIME_LIMIT:-540}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mineru-api:
+        condition: service_healthy
+    # 9100 — разбор, 9101 — приём, 9102 — interactive_worker.
+    ports:
+      - "127.0.0.1:9103:9100"
+    volumes:
+      - shared_data:/data/shared
+      - ./core:/app/core:ro
+      - ./ingest:/app/ingest:ro
+      - ./config:/app/config:ro
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+    networks:
+      - internal_net
+      - public_net
+
+  # ============================================
   # 4A. ВОРКЕР ПРИЁМА
   # ============================================
   # Приём и разбор разведены по разным очередям и разным воркерам.

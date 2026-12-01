@@ -730,6 +730,9 @@ docker compose exec celery_worker curl -s $QWEN_ENDPOINT/models
 | `DRAWING_TWO_PHASE` | `false` | `false` | Двухфазное чтение чертежей. Фоновый `create`/`update` без `drawing_reading` читает листы-чертежи по первой фазе: текст лестницы (текстовый слой, Tesseract, MinerU) остаётся в документе, плюс один проход штампа на лист (`<doc>-stamp-<page>`, `stamp_only: true`, область — как у полного чтения, чтобы вторая фаза взяла ответ из `VLM_RESPONSE_CACHE`). Проходы «лист целиком», «весь текст», таблиц, вырезок MinerU, переспросы и связи размеров пропускаются; исход `drawing_route` — `{"phase1": true}`, без пометки деградации и без новых предупреждений. Документ получает `drawing_reading: "partial"`; запрос `drawing_reading: "full"` (RAG, ночью) читает полностью и даёт `"full"`. Синхронный `/parse` и приём (запрос без `event_id`) первой фазой не бывают. В первой фазе лестница не пропускает распознавание растрового чертежа (`LADDER_SKIP_OCR_ON_RASTER_DRAWING` действует только на полное чтение); такой разбор кэшируется под своим ключом (`phase1_ocr`), без пропуска распознавания ключ общий с полным чтением. Повтор `request_id` с другим `drawing_reading` — 409. |
 | `DRAWING_PHASE1_TRANSCRIBE` | `false` | `false` | С `DRAWING_TWO_PHASE`: первая фаза читает и «весь текст листа», если текста лестницы на листе меньше `DRAWING_PHASE1_TRANSCRIBE_MIN_CHARS` (200 символов без пробелов; плохой скан). Стоит GPU. |
 | `CELERY_DEFERRED_QUEUE` | пусто | пусто | С `DRAWING_TWO_PHASE`: очередь запросов `drawing_reading: "full"` (предлагается `ml_gpu_deferred`, обработчик очереди — отдельная карточка). Пусто — такие запросы идут в `ml_gpu`, как сегодня. |
+| `GPU_GATE_DEFERRED_VLM_SLOTS_DAY` / `_NIGHT` | `0` / `6` | `0` / `6` | С `GPU_GATE_ENABLED`: подпул мест модели для второй фазы чтения чертежей (сверх общего места VLM). Выхода «без места по сроку» нет: лист бросается, документ — `drawing_reading: "partial"`. |
+| `QWEN_REQUEST_PRIORITY_DEFERRED` | не задан | не задан | Приоритет vLLM вызовов второй фазы (больше — позже; нужен `--scheduling-policy priority`). В ключ кэша не входит. |
+| `DEFERRED_DAY_HOLD` | `false` | `false` | Задача второй фазы, начавшаяся в `GPU_GATE_BUSY_HOURS_UTC`, ставит себя заново к их концу (шаг ≤ 1800 с, счётчик `hold_count`, не больше `DEFERRED_DAY_HOLD_MAX` = 48). |
 | `DRAWING_ROUTE_SHEET_TEXT_VLM` | `false` | `false` | C8: страница-чертёж (рисунок от `DRAWING_ROUTE_SHEET_TEXT_MIN_SHARE` (0,35) площади листа или лист целиком; рисунок любого размера при рамке формата на странице; растровый чертёж по классификации) получает проход штампа, если полей `title_block` на ней нет (фрагмент `<doc>-stamp-<page>`), а её текстовые блоки вне рисунка (ТТ, характеристики, текст штампа) перечитываются моделью по вырезке; PDF для вырезок рендерится в `DRAWING_ROUTE_SHEET_TEXT_DPI` (300), но не больше `DRAWING_ROUTE_SHEET_TEXT_RENDER_MAX_MP` (48) мегапикселей на страницу (крупнее — dpi снижается); рамка формата ищется на копии в рабочем разрешении `DRAWING_RENDER_DPI`. Текст модели заменяет текст OCR (`provenance.method = vlm_sheet_text`, `structured_payload.sheet_text_route`); OCR остаётся, если модель не ответила, ответила пусто или короче 30 % знаков OCR (`source: ocr_fallback`, `reason`). Таблицы MinerU не трогаются. Сбой модели на блоке оставляет текст OCR (`reason: vlm_error`), штамп страницы сохраняется. Не больше `DRAWING_ROUTE_SHEET_TEXT_MAX_BLOCKS` (24) вырезок на документ, в пределах срока задачи и `DRAWING_TIME_BUDGET` на проход по документу (без ожидания видеокарты). Код — `core/sheet_text_route.py`. |
 | `DRAWING_COLLAPSE_REREAD` | `false` | `false` | U2: ответ прохода «лист целиком», в котором надписей меньше `DRAWING_COLLAPSE_RATIO` (0,25) от строк того же листа (проход «весь текст листа» или слой распознавания) при не меньше `DRAWING_COLLAPSE_MIN_LINES` (20) строк, перечитывается частями один раз в пределах `DRAWING_TIME_BUDGET` за вычетом `DRAWING_SHEET_TILE_RESERVE` (не хватает на вызов модели — пропуск, `skipped: time_budget`); лист, уже прочитанный плитками (в том числе `DRAWING_NATIVE_TILES`), не перечитывается; надписи целого ответа сохраняются, берётся чтение с большим числом надписей. Итог — `structured_payload.collapse_reread`. |
 | `DRAWING_VLM_REJECT_DETAILS` | `false` | `false` | U2: у отбракованного ответа модели — причина (`cut`, `not_json`, `empty_object`, `check_failed`): в логе; в файле `DRAWING_VLM_REJECTED_LOG` — ещё `reason` и сырой ответ `raw` до `DRAWING_VLM_REJECT_RAW_MAX` (20000) знаков; в `structured_payload.vlm_rejected` первого чертёжного фрагмента документа — до 20 отказов (причина, finish, длина, начало ответа). Запрос к модели и кэш не меняет. |
@@ -991,7 +994,28 @@ RAG ждёт вложение около 30 с. По умолчанию зада
 | Ручка | Очередь | Воркер |
 |---|---|---|
 | `POST /internal/v1/parse` (вложения чата) | `CELERY_INTERACTIVE_QUEUE`, если задана; иначе `ml_gpu` | `interactive_worker` |
-| `POST /internal/v1/parse/background` (lifecycle, пакеты, приём) | всегда `ml_gpu` | `celery_worker` |
+| `POST /internal/v1/parse/background` (lifecycle, пакеты, приём) | `ml_gpu` | `celery_worker` |
+| `POST /internal/v1/parse/background` с `drawing_reading: "full"` (вторая фаза чтения чертежей) | `CELERY_DEFERRED_QUEUE`, если задана и включён `DRAWING_TWO_PHASE`; иначе `ml_gpu` | `celery_deferred_worker` (профиль `deferred`, сам не стартует) |
+
+**Вторая фаза чтения чертежей** (`DRAWING_TWO_PHASE`). Воркер очереди
+дочитывания запускается только явно:
+`docker compose --profile deferred up -d celery_deferred_worker`. Его вызовы
+модели берут место и в общем пуле VLM, и в подпуле
+`GPU_GATE_DEFERRED_VLM_SLOTS_DAY`/`_NIGHT` (0/6, только с `GPU_GATE_ENABLED`);
+выхода «без места по сроку задачи» у подпула нет — лист бросается, документ
+отдаётся с `drawing_reading: "partial"`, и RAG просит его следующей ночью.
+`QWEN_REQUEST_PRIORITY_DEFERRED` — приоритет vLLM этих вызовов;
+`DEFERRED_DAY_HOLD` — задача, начавшаяся в рабочие часы, переставляет себя к
+их концу (шаг ≤ 30 мин, не больше `DEFERRED_DAY_HOLD_MAX` раз).
+
+Цена второй фазы. Ответ штампа берётся из `VLM_RESPONSE_CACHE` (та же
+вырезка). Лестница: с `LADDER_SKIP_OCR_ON_RASTER_DRAWING` первая фаза
+запускает Tesseract (уровень 4, процессор), а полное чтение его пропускает,
+поэтому ключи кэша лестницы у фаз разные, и вторая фаза повторяет разбор
+MinerU (уровень 5) — один лишний проход MinerU на видеокарте на документ
+сверх сегодняшнего (своего кэша ответов у MinerU нет). Без пропуска OCR
+ключ общий, и при `LADDER_RESULT_CACHE` вторая фаза берёт лестницу первой
+целиком — MinerU второй раз не идёт.
 
 Воркер и переменная описаны отдельным файлом `docker-compose.interactive.yml`;
 основной `docker-compose.yml` не меняется. Включение:

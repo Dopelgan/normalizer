@@ -1965,10 +1965,14 @@ class QwenVisionClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         url = f"{self._base()}/chat/completions"
-        if settings.QWEN_REQUEST_PRIORITY is not None:
+        priority = settings.QWEN_REQUEST_PRIORITY
+        if settings.QWEN_REQUEST_PRIORITY_DEFERRED is not None and gpu_gate.is_deferred():
+            # Вторая фаза чтения чертежей — свой приоритет (больше — позже).
+            priority = settings.QWEN_REQUEST_PRIORITY_DEFERRED
+        if priority is not None:
             # Ключ кэша уже посчитан (`_ask_text`): приоритет в него не входит,
             # и тело вызывающего не меняется.
-            body = {**body, "priority": int(settings.QWEN_REQUEST_PRIORITY)}
+            body = {**body, "priority": int(priority)}
         for attempt in range(self.retries + 1):
             last = attempt >= self.retries
             if attempt:
