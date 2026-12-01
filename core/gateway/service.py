@@ -130,7 +130,7 @@ class DataGateway:
         path = uri or s3_fileid
 
         # Имя, каталог и размер известны без файла — эти проверки первыми.
-        verdict = self.path_layer(path) or self.size_layer(size)
+        verdict = self.path_layer(path) or self.size_layer(size, path)
         if verdict is not None:
             return verdict
 
@@ -188,7 +188,7 @@ class DataGateway:
         """
         return (
             self.path_layer(path)
-            or self.size_layer(size)
+            or self.size_layer(size, path)
             or self.type_layer(path, resolved)
         )
 
@@ -246,10 +246,15 @@ class DataGateway:
             )
         return None
 
-    def size_layer(self, size: Optional[int]) -> Optional[GatewayVerdict]:
+    def size_layer(
+        self, size: Optional[int], path: Optional[str] = None
+    ) -> Optional[GatewayVerdict]:
         """Размер, известный из метаданных хранилища."""
         if size is not None:
-            if size < self.profile.min_size_bytes:
+            # Тип здесь известен только по расширению — сигнатуры у txt,
+            # csv и md всё равно нет.
+            file_type = filetypes.extension_of(path) if path else None
+            if size < self.profile.min_size_for(file_type):
                 return GatewayVerdict(
                     REJECT,
                     f"Файл слишком мал ({size} Б): содержимого в нём нет.",
