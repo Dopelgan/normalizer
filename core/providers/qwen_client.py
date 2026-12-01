@@ -1443,6 +1443,12 @@ class QwenVisionClient:
                 best = data
             if enough(*answer):
                 break
+            if settings.DRAWING_TABLE_NO_SAME_REASK and not settings.QWEN_TEMPERATURE:
+                # При температуре 0 тот же запрос вернёт тот же ответ (замер
+                # 17.11: 161 повтор на 251 проход, почти все впустую).
+                logger.debug("Таблица листа короткая (строк %d при %d у MinerU): повтор того же запроса при "
+                             "температуре 0 пропущен", len(_string_rows(data.get("rows"))), expect_rows)
+                break
             logger.warning("Таблица листа прочитана не целиком (строк %d при %d у MinerU): спрашивается ещё раз",
                            len(_string_rows(data.get("rows"))), expect_rows)
         return best

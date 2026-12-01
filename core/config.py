@@ -1272,6 +1272,11 @@ class Settings(BaseSettings):
     # Вторая отбраковка (части тоже оборваны или зациклены) — пометка листа
     # `sheet_guard` в completeness_mechanisms; новых имён предупреждений нет.
     DRAWING_SHEET_GUARDED: bool = False
+    # Только при DRAWING_SHEET_GUARDED. Короткая таблица (меньше трети строк
+    # MinerU) не переспрашивается тем же запросом, если температура модели 0:
+    # ответ будет тем же, вызов впустую (17.11: 161 повтор на 251 проход).
+    # Выключено — прежний второй вызов. Температура > 0 — повтор остаётся.
+    DRAWING_TABLE_NO_SAME_REASK: bool = False
     DRAWING_SHEET_SCHEMA: bool = False
     DRAWING_SHEET_MAX_ITEMS: int = 400
     DRAWING_SHEET_VALUE_MAX_CHARS: int = 300

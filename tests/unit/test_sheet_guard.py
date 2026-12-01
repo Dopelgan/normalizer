@@ -308,3 +308,23 @@ class TestTableGuard:
         model = Model(self.table(1))
         assert len(client(model).read_table(image(), expect_rows=16)["rows"]) == 1
         assert len(model.bodies) == 1 and len(cached_files(tmp_path)) == 1
+
+    def test_same_reask_skipped_at_temperature_zero(self, guarded, monkeypatch):
+        monkeypatch.setattr(settings, "DRAWING_TABLE_NO_SAME_REASK", True)
+        monkeypatch.setattr(settings, "QWEN_TEMPERATURE", 0)
+        model = Model(self.table(1), self.table(16))
+        assert len(client(model).read_table(image(), expect_rows=16)["rows"]) == 1
+        assert len(model.bodies) == 1
+
+    def test_flag_off_asks_twice_at_temperature_zero(self, guarded, monkeypatch):
+        monkeypatch.setattr(settings, "QWEN_TEMPERATURE", 0)
+        model = Model(self.table(1), self.table(16))
+        assert len(client(model).read_table(image(), expect_rows=16)["rows"]) == 16
+        assert len(model.bodies) == 2
+
+    def test_reask_kept_above_zero_temperature(self, guarded, monkeypatch):
+        monkeypatch.setattr(settings, "DRAWING_TABLE_NO_SAME_REASK", True)
+        monkeypatch.setattr(settings, "QWEN_TEMPERATURE", 0.3)
+        model = Model(self.table(1), self.table(16))
+        assert len(client(model).read_table(image(), expect_rows=16)["rows"]) == 16
+        assert len(model.bodies) == 2
