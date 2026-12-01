@@ -96,6 +96,13 @@ if settings.CELERY_INTERACTIVE_QUEUE:
         Queue(settings.CELERY_INTERACTIVE_QUEUE,
               routing_key=settings.CELERY_INTERACTIVE_QUEUE),
     )
+# Очередь полного чтения чертежей (вторая фаза, DRAWING_TWO_PHASE): маршрут
+# — явной очередью при постановке (ingest.api.background_queue), здесь только
+# объявление, чтобы её слушал свой воркер.
+if settings.DRAWING_TWO_PHASE and settings.CELERY_DEFERRED_QUEUE:
+    app.conf.task_queues += (
+        Queue(settings.CELERY_DEFERRED_QUEUE, routing_key=settings.CELERY_DEFERRED_QUEUE),
+    )
 app.conf.task_routes = {
     "ingest.tasks.process_document": {"queue": settings.CELERY_ML_QUEUE},
     "core.intake.tasks.process_intake_file": {"queue": settings.CELERY_INTAKE_QUEUE},

@@ -349,3 +349,155 @@ def test_settle_without_phase1_unchanged():
     parse_result = _parse_result(with_reserve=False)
     assert drawing_route.settle([], parse_result, {}, _Normalizer()) == ([], {})
     assert "drawing_route" not in parse_result.ladder
+
+
+# --- задача и ручка (N3) ---------------------------------------------------
+
+from core.repositories import DocumentRepository  # noqa: E402
+from core.result_aggregator import get_request_state, init_request_state  # noqa: E402
+from ingest import tasks  # noqa: E402
+from tests.unit.test_tasks import pipeline, task_db  # noqa: E402,F401 — фикстуры задачи
+
+
+@pytest.fixture
+def phased(pipeline, monkeypatch):
+    """Ветка чертежей задачи: первая фаза откладывает чтение и пишет это."""
+    seen = []
+
+    def enrich(self, fragments, metadata, phase=None):
+        seen.append(phase)
+        self.phase1_deferred = phase == "partial"
+        return fragments
+
+    monkeypatch.setattr(tasks.DrawingProcessor, "enrich_fragments", enrich)
+    return seen
+
+
+def _extra(task_db, doc_id):
+    session = task_db()
+    try:
+        return dict(DocumentRepository(session).get(doc_id).extra_data or {})
+    finally:
+        session.close()
+
+
+def _document(request_id):
+    return get_request_state(request_id)["documents"][0]
+
+
+def test_task_flag_off_has_no_key(phased, task_db):
+    init_request_state("tp-0", ["file-tp"])
+    doc_id = process_doc("tp-0")["doc_id"]
+    assert "drawing_reading" not in _document("tp-0")
+    assert "drawing_reading" not in _extra(task_db, doc_id)
+    assert phased == [None]
+
+
+def test_task_phase_without_flag_is_ignored(phased, task_db):
+    init_request_state("tp-0", ["file-tp"])
+    doc_id = process_doc("tp-0", drawing_phase="partial")["doc_id"]
+    assert "drawing_reading" not in _document("tp-0")
+    assert "drawing_reading" not in _extra(task_db, doc_id)
+
+
+def test_task_partial_then_full_then_create(phased, task_db, monkeypatch):
+    monkeypatch.setattr(settings, "DRAWING_TWO_PHASE", True)
+    init_request_state("tp-1", ["file-tp"])
+    doc_id = process_doc("tp-1", drawing_phase="partial")["doc_id"]
+    assert _document("tp-1")["drawing_reading"] == "partial"
+    assert _document("tp-1")["warnings"] == []
+    assert _extra(task_db, doc_id)["drawing_reading"] == "partial"
+    assert "drawing_reading" in tasks.PARSE_EXTRA_KEYS
+
+    # Сохранённый partial не закрывает запрос полного чтения: update разбирает заново.
+    init_request_state("tp-2", ["file-tp"])
+    assert process_doc("tp-2", operation="update", drawing_phase="full")["status"] == "success"
+    assert _document("tp-2")["drawing_reading"] == "full"
+    assert _extra(task_db, doc_id)["drawing_reading"] == "full"
+
+    # Сохранённый full отвечает на следующий create первой фазы — без отката к partial.
+    init_request_state("tp-3", ["file-tp"])
+    assert process_doc("tp-3", drawing_phase="partial")["status"] == "already_processed"
+    assert _document("tp-3")["drawing_reading"] == "full"
+    assert phased == ["partial", None]
+
+
+def test_task_partial_without_deferred_work_is_plain(pipeline, task_db, monkeypatch):
+    # Первая фаза ничего не отложила (чертежей нет): документ — как прежде.
+    monkeypatch.setattr(settings, "DRAWING_TWO_PHASE", True)
+    monkeypatch.setattr(tasks.DrawingProcessor, "enrich_fragments",
+                        lambda self, fragments, metadata, phase=None: fragments)
+    init_request_state("tp-4", ["file-tp"])
+    process_doc("tp-4", drawing_phase="partial")
+    assert "drawing_reading" not in _document("tp-4")
+
+
+def test_task_legacy_reparse_clears_stale_phase(phased, task_db, monkeypatch):
+    monkeypatch.setattr(settings, "DRAWING_TWO_PHASE", True)
+    init_request_state("tp-5", ["file-tp"])
+    doc_id = process_doc("tp-5", drawing_phase="partial")["doc_id"]
+    init_request_state("tp-6", ["file-tp"])
+    process_doc("tp-6", operation="update")
+    assert _extra(task_db, doc_id)["drawing_reading"] is None
+    assert "drawing_reading" not in _document("tp-6")
+
+
+def process_doc(request_id, **kwargs):
+    return tasks.process_document(request_id, "file-tp", **kwargs)
+
+
+def _background(**body):
+    return BackgroundParseRequest.model_validate({"request_id": "r", "s3_fileid": ["b/a.pdf"], **body})
+
+
+def test_api_phase_and_queue(monkeypatch):
+    from ingest import api
+
+    monkeypatch.setattr(settings, "CELERY_DEFERRED_QUEUE", "ml_gpu_deferred")
+    ml = settings.CELERY_ML_QUEUE
+    # Флаг выключен: фазы нет, очередь прежняя; "full" называется всегда.
+    assert api.drawing_phase(_background(event_id="ev")) == ""
+    assert api.drawing_phase(_background(drawing_reading="full")) == "full"
+    assert api.background_queue("full") == ml
+    monkeypatch.setattr(settings, "DRAWING_TWO_PHASE", True)
+    assert api.drawing_phase(_background(event_id="ev")) == "partial"
+    # Цепочка приёма (без события) первой фазой не читается.
+    assert api.drawing_phase(_background()) == ""
+    assert api.drawing_phase(_background(event_id="ev", operation="update", drawing_reading="full")) == "full"
+    assert api.background_queue("full") == "ml_gpu_deferred"
+    assert api.background_queue("partial") == ml
+    monkeypatch.setattr(settings, "CELERY_DEFERRED_QUEUE", "")
+    assert api.background_queue("full") == ml
+
+
+def test_api_dispatch_kwargs(monkeypatch, mocker):
+    from core.models.intake import IntakeFile
+    from ingest import api
+
+    apply = mocker.patch("ingest.tasks.process_document.apply_async")
+    item = IntakeFile(s3_fileid="b/a.pdf", operation="create")
+    api._dispatch("r", [item], "", "ev", queue="ml_gpu")
+    assert "drawing_phase" not in apply.call_args.kwargs["kwargs"]
+    api._dispatch("r", [item], "", "ev", queue="q", drawing_phase="partial")
+    assert apply.call_args.kwargs["kwargs"]["drawing_phase"] == "partial"
+    assert apply.call_args.kwargs["queue"] == "q"
+
+
+def test_api_full_request_routed_and_resend_is_noop(fake_redis, mocker, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from core.result_aggregator import put_document_result
+    from ingest.api import app
+
+    monkeypatch.setattr(settings, "DRAWING_TWO_PHASE", True)
+    monkeypatch.setattr(settings, "CELERY_DEFERRED_QUEUE", "ml_gpu_deferred")
+    dispatched = mocker.patch("ingest.api._dispatch")
+    body = {"request_id": "drawfull-abc", "event_id": "drawfull:a:1", "operation": "update",
+            "s3_fileid": ["b/a.pdf"], "drawing_reading": "full"}
+    with TestClient(app) as client:
+        assert client.post("/internal/v1/parse/background", json=body).status_code == 202
+        assert dispatched.call_args.kwargs == {"queue": "ml_gpu_deferred", "drawing_phase": "full"}
+        put_document_result("drawfull-abc", "b/a.pdf", _doc(drawing_reading="full").model_dump(mode="json"))
+        # Повтор того же запроса — тот же 202 без новой постановки.
+        assert client.post("/internal/v1/parse/background", json=body).status_code == 202
+    assert dispatched.call_count == 1

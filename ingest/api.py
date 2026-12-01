@@ -92,6 +92,35 @@ def parse_queue(interactive: bool) -> str:
     return settings.CELERY_ML_QUEUE
 
 
+def drawing_phase(request: BackgroundParseRequest) -> str:
+    """
+    Фаза чтения чертежей фонового запроса (DRAWING_TWO_PHASE).
+
+    "full" — запрошено полное чтение (вторая фаза от RAG); называется в
+    ответе всегда, чтобы RAG закрыл отложенный лист и после отката флага.
+    "partial" — первая фаза: только с флагом и только у запроса RAG с
+    событием жизненного цикла. У цепочки приёма (Data Gateway -> Quality
+    Gate -> Parser) события нет, и первой фазой она не читается: второй
+    фазы для неё никто не закажет. Пусто — разбор как прежде.
+    """
+    if request.drawing_reading == "full":
+        return "full"
+    if settings.DRAWING_TWO_PHASE and request.event_id:
+        return "partial"
+    return ""
+
+
+def background_queue(phase: str) -> str:
+    """
+    Очередь фонового разбора: полное чтение чертежей — в CELERY_DEFERRED_QUEUE
+    (только с DRAWING_TWO_PHASE и заданной очередью), чтобы свежий приём на
+    ml_gpu не ждал за ночным дочитыванием. Иначе — как прежде.
+    """
+    if phase == "full" and settings.DRAWING_TWO_PHASE and settings.CELERY_DEFERRED_QUEUE:
+        return settings.CELERY_DEFERRED_QUEUE
+    return parse_queue(interactive=False)
+
+
 def _dispatch(
     request_id: str,
     items: List[IntakeFile],
@@ -99,6 +128,7 @@ def _dispatch(
     event_id: str = "",
     *,
     queue: str,
+    drawing_phase: str = "",
 ) -> None:
     """
     Ставит по задаче на каждый файл пакета — со своей операцией.
@@ -119,6 +149,9 @@ def _dispatch(
                 "operation": item.operation,
                 "dialog_id": dialog_id,
                 "event_id": event_id,
+                # Фаза чтения чертежей — только если она есть: без флага
+                # сообщение задачи прежнее.
+                **({"drawing_phase": drawing_phase} if drawing_phase else {}),
             },
             queue=queue,
         )
@@ -271,9 +304,11 @@ async def parse_background(request: BackgroundParseRequest):
             request.request_id, [item.s3_fileid for item in items], common,
             operations=operations, event_id=request.event_id,
         )
+        phase = drawing_phase(request)
         await asyncio.to_thread(
             _dispatch, request.request_id, items, "", request.event_id,
-            queue=parse_queue(interactive=False),
+            queue=background_queue(phase),
+            **({"drawing_phase": phase} if phase else {}),
         )
 
     return BackgroundAcceptedResponse(
