@@ -142,6 +142,9 @@ class Store:
         return files, size
 
     def remove(self, doc_id: str) -> None:
+        # Защита от пустого/«..» идентификатора: стереть можно только каталог doc-<хеш>.
+        if not (doc_id.startswith("doc-") and "/" not in doc_id and "\\" not in doc_id and ".." not in doc_id):
+            raise ValueError(f"недопустимый doc_id для удаления: {doc_id!r}")
         raw, assets = self.paths(doc_id)
         if raw.is_file():
             raw.unlink()
@@ -240,11 +243,16 @@ def run(
     session_factory, store: Store, keep_list: KeepList, *, days: int, apply: bool = False,
     include_unknown: bool = False, batch_size: int = 200, pause: float = 0.5,
     now: Optional[datetime] = None, manifest: Callable[[Dict[str, Any]], None] = lambda _: None,
-    log: Callable[[str], None] = lambda _: None,
+    log: Callable[[str], None] = lambda _: None, delete_enabled: Optional[bool] = None,
 ) -> Dict[str, Dict[str, int]]:
     """Отбор по правилам и (при `apply`) удаление пачками. Возвращает итоги по категориям."""
     if days < 1:
         raise ValueError("порог хранения — не меньше суток")
+    if delete_enabled is None:
+        delete_enabled = settings.RETENTION_DELETE_ENABLED
+    if apply and not delete_enabled:
+        # Отчёт по умолчанию: удаление требует и --apply, и RETENTION_DELETE_ENABLED=true.
+        raise PermissionError("удаление выключено: RETENTION_DELETE_ENABLED=false (доступен только отчёт)")
     now = now or datetime.now(timezone.utc)
     cutoff = _naive(now - timedelta(days=days))
     totals: Dict[str, Totals] = {}
@@ -347,6 +355,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         # (`ReadThroughS3Provider`); иначе строки удалились бы, а файлы — нет.
         print("Инструмент работает только при STORAGE_TYPE=s3 и S3_READONLY=true "
               "(производные файлы в ARTIFACTS_MOUNT).", file=sys.stderr)
+        return 2
+    if args.apply and not settings.RETENTION_DELETE_ENABLED:
+        print("Отказ: --apply при RETENTION_DELETE_ENABLED=false; запустите без --apply (отчёт).", file=sys.stderr)
         return 2
     raw = sys.stdin.read() if args.keep_file == "-" else Path(args.keep_file).read_text(encoding="utf-8")
     try:

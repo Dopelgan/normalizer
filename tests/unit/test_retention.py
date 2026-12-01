@@ -24,6 +24,12 @@ def keep_list(keep=(NEW_SNAP,), known=(OLD_SNAP, NEW_SNAP)):
     return retention.KeepList(keep=set(keep), known=set(known))
 
 
+@pytest.fixture(autouse=True)
+def delete_enabled(monkeypatch):
+    """Старые тесты проверяют само удаление: разрешаем его; по умолчанию оно выключено."""
+    monkeypatch.setattr(retention.settings, "RETENTION_DELETE_ENABLED", True)
+
+
 @pytest.fixture()
 def world(tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -187,3 +193,50 @@ def test_failed_file_removal_keeps_the_row_and_the_run_continues(world, monkeypa
     assert world.ids() == {"doc-a"}
     assert [(e["action"], e["doc_id"]) for e in entries if e["action"] in ("failed", "deleted")] == [
         ("failed", "doc-a"), ("deleted", "doc-b")]
+
+
+def test_delete_flag_defaults_to_false() -> None:
+    from core.config import Settings
+    assert Settings.model_fields["RETENTION_DELETE_ENABLED"].default is False
+
+
+def test_apply_is_refused_while_delete_flag_is_off(world, monkeypatch) -> None:
+    monkeypatch.setattr(retention.settings, "RETENTION_DELETE_ENABLED", False)
+    world.add("doc-old", OLD_SNAP)
+    with pytest.raises(PermissionError):
+        run(world, apply=True)
+    assert world.ids() == {"doc-old"}
+    # отчёт при выключенном флаге работает и ничего не удаляет
+    totals = run(world, apply=False)
+    assert retention.REMOVE_HISTORY in totals and world.ids() == {"doc-old"}
+
+
+def test_cli_apply_refused_and_unreadable_keep_list_deletes_nothing(world, monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.setattr(retention.settings, "STORAGE_TYPE", "s3")
+    monkeypatch.setattr(retention.settings, "S3_READONLY", True)
+    manifest = tmp_path / "m.jsonl"
+    monkeypatch.setattr(retention.settings, "RETENTION_DELETE_ENABLED", False)
+    assert retention.main(["--keep-file", "-", "--manifest", str(manifest), "--apply"]) == 2
+    # RAG недоступен: список пуст или не JSON — отказ, закрыто
+    monkeypatch.setattr(retention.settings, "RETENTION_DELETE_ENABLED", True)
+    for broken in ("", "not json", json.dumps({"format": "x"})):
+        stdin = tmp_path / "keep.json"
+        stdin.write_text(broken, encoding="utf-8")
+        assert retention.main(["--keep-file", str(stdin), "--manifest", str(manifest), "--apply"]) == 2
+        assert not manifest.exists()
+
+
+def test_empty_or_stale_keep_list_is_refused() -> None:
+    fresh = NOW.isoformat()
+    for doc in ({"format": retention.KEEP_LIST_FORMAT, "generated_at": fresh, "keep": [], "known": ["a"]},
+                {"format": retention.KEEP_LIST_FORMAT, "generated_at": (NOW - timedelta(days=2)).isoformat(),
+                 "keep": ["a"], "known": ["a"]}):
+        with pytest.raises(retention.KeepListError):
+            retention.load_keep_list(json.dumps(doc), now=NOW)
+
+
+def test_store_refuses_ids_outside_doc_hash_dirs(tmp_path) -> None:
+    store = retention.Store(tmp_path, raw_prefix="raw_parse", assets_prefix="assets")
+    for bad in ("", "..", "../x", "doc-../x", "x"):
+        with pytest.raises(ValueError):
+            store.remove(bad)
