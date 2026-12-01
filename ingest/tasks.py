@@ -251,6 +251,21 @@ def page_report(parse_result: ParseResult) -> Dict[str, Any]:
             "coverage_warnings": warnings}
 
 
+def keep_raw_parse(parse_result: ParseResult, review_required: bool, failed_pages: List[int]) -> bool:
+    """Сохранять ли сырой ответ парсера (RAW_PARSE_STORE_MODE).
+
+    «degraded» оставляет только то, что потом разбирают руками: деградацию
+    уровня, отправку на проверку, упавшие страницы. Неизвестное значение —
+    как «always»: лишний файл дешевле потерянной диагностики.
+    """
+    mode = (settings.RAW_PARSE_STORE_MODE or "always").strip().lower()
+    if mode == "never":
+        return False
+    if mode == "degraded":
+        return bool(parse_result.degraded or review_required or failed_pages)
+    return True
+
+
 def build_warnings(parse_result: ParseResult, failed_pages: List[int]) -> List[str]:
     """Деградации разбора и непрочитанные страницы — одним списком."""
     warnings = list(parse_result.degraded)
@@ -788,6 +803,10 @@ def process_document(
         # сказать, — платить за проверку впустую. Деградация остаётся в
         # `degraded`, `fallback_won` и в логе уровня ERROR.
         warnings = list(dict.fromkeys(warnings + drawing_warnings))
+        # Сырой ответ парсера (RAW_PARSE_STORE_MODE): не сохранённый — и не
+        # упомянутый в extra_data, чтобы ссылка не вела в пустоту.
+        if not keep_raw_parse(parse_result, review_required, report["failed_pages"]):
+            raw_uri = None
         # Непрочитанные страницы не повод звать человека — дочитать их
         # может только система, — но и документ с ними не разобран целиком:
         # статус остаётся partial, а страницы названы по номерам.
@@ -943,10 +962,11 @@ def process_document(
 
         # ------------------------------------------ 5. Сырой результат парсера
         try:
-            storage.write_file(
-                raw_uri,
-                json.dumps(parse_result.model_dump(mode="json"), ensure_ascii=False).encode("utf-8"),
-            )
+            if raw_uri is not None:
+                storage.write_file(
+                    raw_uri,
+                    json.dumps(parse_result.model_dump(mode="json"), ensure_ascii=False).encode("utf-8"),
+                )
         except Exception as exc:  # noqa: BLE001 — не повод терять обработанный документ
             logger.warning("Не удалось сохранить сырой результат %s: %s", raw_uri, exc)
 

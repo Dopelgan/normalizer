@@ -58,6 +58,12 @@ class Settings(BaseSettings):
     S3_SECRET_KEY: Optional[str] = None
     S3_BUCKET: Optional[str] = None
     RAW_PARSE_S3_PREFIX: str = "raw_parse/"
+    # Какие сырые ответы парсера сохранять (`raw_parse/<doc_id>.json`, ~3,9 МБ на
+    # документ; читают их только инструменты диагностики в tools/). «always» —
+    # как раньше, каждый разбор; «degraded» — только разбор с деградацией,
+    # отправкой на проверку или упавшими страницами (то, что потом разбирают
+    # руками); «never» — не сохранять. На 2 ТБ «always» — около 2,3 ТБ диска.
+    RAW_PARSE_STORE_MODE: str = "always"
 
     # Где Parser ищет входные файлы по s3_fileid (контракт RAG <-> Parser).
     SOURCE_PREFIX: str = "documents/"
