@@ -114,6 +114,11 @@ def skip_ocr_levels(context: DocumentContext, levels: List[int]) -> bool:
     """
     if not settings.LADDER_SKIP_OCR_ON_RASTER_DRAWING:
         return False
+    if phase1_keeps_ocr(context.metadata):
+        # Первая фаза (DRAWING_TWO_PHASE): лист моделью целиком не читается,
+        # и искать документ до второй фазы можно только по распознаванию.
+        # Tesseract — процессор, не видеокарта.
+        return False
     if _LAYOUT_LEVEL not in levels:
         return False
     classification = context.classification
@@ -124,6 +129,16 @@ def skip_ocr_levels(context: DocumentContext, levels: List[int]) -> bool:
     if context.kind == filetypes.KIND_PDF:
         return bool(settings.DRAWING_PDF_FULL_READ)
     return False
+
+
+def phase1_keeps_ocr(metadata) -> bool:
+    """
+    Разбор первой фазы двухфазного чтения: уровни распознавания не
+    пропускаются. Только с флагом и только когда задача пометила разбор
+    (`metadata["drawing_phase"] == "partial"`).
+    """
+    return bool(settings.DRAWING_TWO_PHASE and settings.LADDER_SKIP_OCR_ON_RASTER_DRAWING
+                and (metadata or {}).get("drawing_phase") == "partial")
 
 
 def unread_frame_sheet(context: DocumentContext, result: ParseResult) -> bool:

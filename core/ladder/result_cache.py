@@ -167,6 +167,9 @@ NOT_IN_KEY: Tuple[str, ...] = (
     # с выключенным флагом ключ не менялся вовсе.
     "DRAWING_LEXICON_FIX", "DRAWING_LEXICON_SIGNERS_PATH", "DRAWING_LEXICON_TERMS_PATH",
     "DRAWING_LEXICON_GOST_PATH",
+    # Первая фаза чертежей: в ключ идёт не флаг, а пометка `phase1_ocr` и
+    # только у разбора первой фазы с пропуском распознавания (`cache_key`).
+    "DRAWING_TWO_PHASE",
 )
 
 _ROOT_MODULE = "core.ladder.router"
@@ -282,6 +285,14 @@ def cache_key(file_sha256: str, file_type: str, metadata: Optional[Dict[str, Any
     lexicon = _lexicon_digest()
     if lexicon is not None:
         material["lexicon"] = lexicon
+    from core.ladder import drawing_route
+
+    if drawing_route.phase1_keeps_ocr(metadata):
+        # Первая фаза с уровнями распознавания — другой результат лестницы,
+        # чем у полного чтения (там они пропущены): ключи раздельные, и вторая
+        # фаза не берёт лестницу первой. Без пропуска OCR результаты
+        # одинаковы, ключ общий — вторая фаза берёт его из кэша намеренно.
+        material["phase1_ocr"] = True
     blob = json.dumps(material, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 

@@ -501,3 +501,84 @@ def test_api_full_request_routed_and_resend_is_noop(fake_redis, mocker, monkeypa
         # Повтор того же запроса — тот же 202 без новой постановки.
         assert client.post("/internal/v1/parse/background", json=body).status_code == 202
     assert dispatched.call_count == 1
+
+
+# --- правки координатора: распознавание в первой фазе, повтор запроса -------
+
+def _router_levels(metadata):
+    from core.ladder.router import LadderRouter
+    from tests.unit.test_drawing_coverage_flags import Level, sheet_context
+
+    ran = []
+    context = sheet_context()
+    context.metadata = dict(metadata)
+    LadderRouter([Level(n, ran) for n in (4, 5, 6)], threshold=0.99).parse(context)
+    return ran
+
+
+def test_phase1_router_keeps_ocr_levels(monkeypatch):
+    monkeypatch.setattr(settings, "LADDER_SKIP_OCR_ON_RASTER_DRAWING", True)
+    monkeypatch.setattr(settings, "DRAWING_IMAGE_FULL_READ", True)
+    # Без флага пометка фазы ничего не меняет: пропуск как прежде.
+    assert _router_levels({"drawing_phase": "partial"}) == [5]
+    monkeypatch.setattr(settings, "DRAWING_TWO_PHASE", True)
+    # Полное чтение (вторая фаза, обычный разбор) — прежний пропуск.
+    assert _router_levels({}) == [5]
+    # Первая фаза: распознавание растрового чертежа идёт.
+    assert 4 in _router_levels({"drawing_phase": "partial"})
+
+
+def test_phase1_ladder_cache_key_separate(monkeypatch):
+    from core.ladder import result_cache
+
+    partial = {"lang": "ru", "drawing_phase": "partial"}
+    base = result_cache.cache_key("f" * 64, "png", {"lang": "ru"})
+    # Флаг выключен — ключ прежний.
+    assert result_cache.cache_key("f" * 64, "png", partial) == base
+    monkeypatch.setattr(settings, "DRAWING_TWO_PHASE", True)
+    # Без пропуска распознавания результаты одинаковы — ключ общий (намеренно).
+    monkeypatch.setattr(settings, "LADDER_SKIP_OCR_ON_RASTER_DRAWING", False)
+    assert result_cache.cache_key("f" * 64, "png", partial) == result_cache.cache_key("f" * 64, "png", {"lang": "ru"})
+    # С пропуском — у первой фазы своя лестница, вторая её не берёт.
+    monkeypatch.setattr(settings, "LADDER_SKIP_OCR_ON_RASTER_DRAWING", True)
+    assert result_cache.cache_key("f" * 64, "png", partial) != result_cache.cache_key("f" * 64, "png", {"lang": "ru"})
+
+
+def test_task_marks_parse_metadata_only_in_phase1(phased, monkeypatch):
+    seen = []
+    original = tasks.result_cache.parse
+
+    def parse(parser, storage, uri, file_type, metadata, cache_hash):
+        seen.append(metadata.get("drawing_phase"))
+        return original(parser, storage, uri, file_type, metadata, cache_hash)
+
+    monkeypatch.setattr(tasks.result_cache, "parse", parse)
+    init_request_state("tm-1", ["file-tp"])
+    process_doc("tm-1", drawing_phase="partial")          # флаг выключен
+    monkeypatch.setattr(settings, "DRAWING_TWO_PHASE", True)
+    init_request_state("tm-2", ["file-tp"])
+    process_doc("tm-2", operation="update", drawing_phase="partial")
+    init_request_state("tm-3", ["file-tp"])
+    process_doc("tm-3", operation="update", drawing_phase="full")
+    assert seen == [None, "partial", None]
+
+
+def test_api_resend_with_other_drawing_reading_conflicts(fake_redis, mocker):
+    from fastapi.testclient import TestClient
+
+    from core.result_aggregator import put_document_result
+    from ingest.api import app
+
+    mocker.patch("ingest.api._dispatch")
+    body = {"request_id": "rq-1", "event_id": "ev", "operation": "update", "s3_fileid": ["b/a.pdf"]}
+    with TestClient(app) as client:
+        assert client.post("/internal/v1/parse/background", json=body).status_code == 202
+        assert "drawing_reading" not in get_request_state("rq-1")
+        put_document_result("rq-1", "b/a.pdf", _doc().model_dump(mode="json"))
+        response = client.post("/internal/v1/parse/background", json={**body, "drawing_reading": "full"})
+        assert response.status_code == 409
+        full = {**body, "request_id": "rq-2", "drawing_reading": "full"}
+        assert client.post("/internal/v1/parse/background", json=full).status_code == 202
+        put_document_result("rq-2", "b/a.pdf", _doc(drawing_reading="full").model_dump(mode="json"))
+        assert client.post("/internal/v1/parse/background", json=body | {"request_id": "rq-2"}).status_code == 409
+        assert client.post("/internal/v1/parse/background", json=full).status_code == 202

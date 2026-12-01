@@ -665,11 +665,18 @@ def process_document(
                 cache_hash = result_cache.content_sha256(storage, located.uri)
 
         parser = DocumentParserFactory.get_parser(storage)
+        # Первая фаза чтения чертежей: лестница не пропускает распознавание
+        # растрового чертежа (drawing_route.phase1_keeps_ocr). Пометка — в
+        # копии, только для разбора; без фазы — прежний словарь.
+        parse_metadata = (
+            {**metadata, "drawing_phase": "partial"}
+            if drawing_phase == "partial" and settings.DRAWING_TWO_PHASE else metadata
+        )
         with telemetry.measure(
             "parse.document", doc_id=doc_id, file_type=located.file_type
         ) as span:
             parse_result = result_cache.parse(
-                parser, storage, located.uri, located.file_type, metadata, cache_hash
+                parser, storage, located.uri, located.file_type, parse_metadata, cache_hash
             )
             span["pages"] = parse_result.page_count or len(parse_result.pages())
             span["parser"] = parse_result.parser_name
