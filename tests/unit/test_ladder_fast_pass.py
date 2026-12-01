@@ -185,7 +185,12 @@ def test_drawing_over_pixel_cap_skips_tesseract(monkeypatch):
     result = router.parse(_scan(genre=GENRE_DRAWING, metadata=PARTIAL, signals=sheet))
     assert tesseract.calls == 0 and mineru.calls == 0
     assert result.blocks == []
-    assert result.unread_text_pages == [1]
+    # Страница учтена, а не «не прочитана»: TEXT_NOT_READ и PAGE_COVERAGE_UNKNOWN
+    # RAG отправил бы в неполные (ручная проверка или без полного чтения).
+    assert result.unread_text_pages == [] and result.confirmed_blank_pages == [1]
+    report = tasks.page_report(result)
+    assert report["coverage_warnings"] == [] and not report["coverage_unknown"]
+    assert tasks.build_warnings(result, report["failed_pages"]) == []
     assert result.degraded == []
     assert result.ladder["fast_pass"] == {"cut_levels": [5], "ocr_skipped_pixels": 5000}
 
@@ -270,3 +275,53 @@ def test_task_flag_off_not_marked(stub_result, monkeypatch):
     # Даже чужой отчёт со срезом без флага фазы не ставит (фаза не запрошена).
     document = _task(stub_result, monkeypatch, "fp-4", {"fast_pass": {"cut_levels": [5]}})
     assert "drawing_reading" not in document
+
+
+# --- фаза по умолчанию: любой первый фоновый запрос RAG ------------------------
+
+def _scan_pdf() -> bytes:
+    fitz = pytest.importorskip("fitz")
+    image = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 400, 300), 0)
+    image.clear_with(255)
+    document = fitz.open()
+    page = document.new_page(width=595, height=842)
+    page.insert_image(page.rect, pixmap=image)
+    data = document.tobytes()
+    document.close()
+    return data
+
+
+def test_scan_pdf_without_phase_is_cut_and_partial(pipeline, temp_storage, monkeypatch):
+    # Первый фоновый запрос RAG (событие есть, `drawing_reading` не задан) —
+    # первая фаза для любого файла, не только для чертежа: скан PDF идёт
+    # уровнем 4 и помечается partial. Явный `full` — вся лестница.
+    from core.models.api import BackgroundParseRequest
+    from core.ladder.router import LadderParserProvider
+    from ingest import api
+
+    _flags(monkeypatch)
+    temp_storage.write_file("documents/file-fp.pdf", _scan_pdf())
+    ran = []
+    router = LadderRouter([Level(n, ran) for n in (4, 5, 6, 7)], threshold=0.99)
+    monkeypatch.setattr(tasks.DocumentParserFactory, "get_parser",
+                        staticmethod(lambda storage=None: LadderParserProvider(storage, router=router)))
+    monkeypatch.setattr(tasks.DrawingProcessor, "enrich_fragments",
+                        lambda self, fragments, metadata, phase=None: fragments)
+
+    first = BackgroundParseRequest.model_validate(
+        {"request_id": "fp-s", "s3_fileid": ["file-fp"], "event_id": "ev-1"})
+    phase = api.drawing_phase(first)
+    assert phase == "partial"
+    init_request_state("fp-s", ["file-fp"])
+    tasks.process_document("fp-s", "file-fp", drawing_phase=phase)
+    assert ran == [4]
+    assert get_request_state("fp-s")["documents"][0]["drawing_reading"] == "partial"
+
+    full = BackgroundParseRequest.model_validate(
+        {"request_id": "fp-f", "s3_fileid": ["file-fp"], "event_id": "ev-2", "operation": "update",
+         "drawing_reading": "full"})
+    ran.clear()
+    init_request_state("fp-f", ["file-fp"])
+    tasks.process_document("fp-f", "file-fp", operation="update", drawing_phase=api.drawing_phase(full))
+    assert ran == [4, 5, 6, 7]
+    assert get_request_state("fp-f")["documents"][0]["drawing_reading"] == "full"

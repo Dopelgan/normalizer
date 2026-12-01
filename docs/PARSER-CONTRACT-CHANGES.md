@@ -1509,8 +1509,13 @@ deskewed_page`), та же система, что у `bbox` поля, поэто
   полного чтения и заменяет его ответом на `drawing_reading: "full"` — без нового кода в RAG.
 - Документ без уровней выше 4 (DOCX, XLSX, текст, CAD) не помечается: его разбор окончательный.
 - Новых имён предупреждений нет. Лист растрового чертежа выше
-  `FAST_PASS_DRAWING_OCR_MAX_PIXELS` приходит без текста лестницы, со страницами в
-  `unread_text_pages` (прежние `TEXT_NOT_READ`, `PAGE_COVERAGE_UNKNOWN`) и с карточкой штампа.
+  `FAST_PASS_DRAWING_OCR_MAX_PIXELS` приходит без текста лестницы, с карточкой штампа и
+  страницами в `confirmed_blank_pages` — без `TEXT_NOT_READ` и `PAGE_COVERAGE_UNKNOWN`:
+  RAG (`parser/completeness.py`) счёл бы такой документ неполным (ручная проверка или
+  `parse_incomplete` без очереди полного чтения). Причина — `ladder.fast_pass.ocr_skipped_pixels`.
+- Фаза по умолчанию: любой фоновый запрос RAG с событием и без `drawing_reading`
+  (`ingest/api.py::drawing_phase`) — первая фаза для любого типа файла, не только чертежа;
+  полная лестница — только у явного `drawing_reading: "full"`.
 - Запрос `"full"` идёт всей лестницей; кэш лестницы быстрому и полному разбору одних
   байтов отдаёт разные записи.
 Код: `core/ladder/router.py`, `core/ladder/drawing_route.py`, `core/ladder/result_cache.py`,

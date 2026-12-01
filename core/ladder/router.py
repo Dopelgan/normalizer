@@ -575,9 +575,14 @@ class LadderRouter:
     def _fast_pass_unread(self, context: DocumentContext, cut: List[int], pixels: int) -> ParseResult:
         """
         Быстрый проход, лист крупнее FAST_PASS_DRAWING_OCR_MAX_PIXELS и других
-        уровней до 4 нет: разбор без текста. Страницы названы непрочитанными
-        (`unread_text_pages`, пометка TEXT_NOT_READ — прежнее имя), документ
-        ищется по карточке штампа до полного чтения.
+        уровней до 4 нет: разбор без текста лестницы. Страницы листов
+        учтены (`confirmed_blank_pages`): их содержание до полного чтения — карточка
+        штампа, а сам документ помечен `partial` (`drawing_reading`). Пометки
+        TEXT_NOT_READ / PAGE_COVERAGE_UNKNOWN здесь нельзя: RAG
+        (`parser/completeness.py`) считает такой разбор неполным — без
+        флага проверки качества это ручная проверка, с ним — `parse_incomplete`
+        без очереди полного чтения. На 2 ТБ это залило бы очередь проверки.
+        Почему текста нет — в `ladder.fast_pass.ocr_skipped_pixels`.
         """
         total = context.source_page_count or 1
         result = ParseResult(
@@ -587,7 +592,7 @@ class LadderRouter:
             source_kind="image" if context.kind == filetypes.KIND_IMAGE else "scanned_pdf",
             page_count=total,
             source_page_count=total,
-            unread_text_pages=list(range(1, total + 1)),
+            confirmed_blank_pages=list(range(1, total + 1)),
         )
         result.ladder = {
             "chosen_level": PlainOcrStrategy.level,
