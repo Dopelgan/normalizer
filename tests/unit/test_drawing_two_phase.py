@@ -54,3 +54,298 @@ def test_background_request_drawing_reading():
         BackgroundParseRequest.model_validate(
             {"request_id": "r", "s3_fileid": ["b/a.pdf"], "drawing_reading": "partial"}
         )
+
+
+# --- первая фаза ветки чертежей (N2) ---------------------------------------
+
+from pathlib import Path  # noqa: E402
+
+from core.config import settings  # noqa: E402
+from core.models.contract import Content, Fragment, Position, Provenance  # noqa: E402
+from core.providers.qwen_client import SheetReading  # noqa: E402
+
+SHEET_URI = "assets/doc/sheet.png"
+GOLDEN = Path(__file__).resolve().parent.parent / "fixtures" / "two_phase_golden.json"
+META = {
+    "doc_id": "doc", "s3_fileid": "bucket/sheet.png", "source_path": SHEET_URI, "file_type": "png",
+    "classification": {"genre": "drawing", "source": "raster"},
+}
+# Флаги, при которых лист читается всеми проходами: лист целиком, весь текст,
+# штамп отдельным проходом по графам, таблицы.
+FULL_FLAGS = {
+    "DRAWING_IMAGE_FULL_READ": True, "DRAWING_TITLE_BLOCK_PASS": True,
+    "DRAWING_STAMP_FALLBACK": True,
+}
+
+
+class RecordingQwen:
+    """Модель с заготовленными ответами; запоминает каждый вызов по имени."""
+
+    def __init__(self):
+        self.available = True
+        self.model = "fake-vl"
+        self.calls = []
+
+    def _note(self, name, image=None):
+        self.calls.append((name, getattr(image, "size", None)))
+
+    def read_sheet(self, image, hint="", **kwargs):
+        self._note("read_sheet", image)
+        return SheetReading(sheet_type="detail", annotations=[
+            {"category": "dimension", "value": "120", "bbox": [0.2, 0.2, 0.3, 0.25], "confidence": 0.9},
+        ])
+
+    def read_sheet_content(self, image):
+        self._note("read_sheet_content", image)
+        return None
+
+    def transcribe(self, image):
+        self._note("transcribe", image)
+        return ["Технические требования", "1. Сталь 20"]
+
+    def transcribe_sheet(self, image, until=None):
+        self._note("transcribe_sheet", image)
+        return None
+
+    def read_title_block(self, image, max_side=None):
+        self._note("read_title_block", image)
+        return {"fields": {"Обозначение": "АБВГ.123456.001", "Масса": "12,35"}, "rows": []}
+
+    def read_title_block_fields(self, image):
+        from core.providers import title_block
+
+        self._note("read_title_block_fields", image)
+        return title_block.parse({"fields": {"Обозначение": "АБВГ.123456.001", "Наименование": "Кронштейн"}})
+
+    def read_side_column(self, image):
+        self._note("read_side_column", image)
+        return None
+
+    def read_table(self, image, *args, **kwargs):
+        self._note("read_table", image)
+        return {"headers": ["Поз.", "Наименование"], "rows": [["1", "Болт"]]}
+
+    def __getattr__(self, name):
+        # Прочие проходы (вырезки, переспросы) — пусто, но вызов виден.
+        if name.startswith("read_") or name.startswith("transcribe"):
+            def call(*args, **kwargs):
+                self._note(name, args[0] if args else None)
+                return None
+            return call
+        raise AttributeError(name)
+
+
+def _ocr_fragment() -> Fragment:
+    # Текст лестницы (распознавание листа): в первой фазе он остаётся в документе.
+    return Fragment(
+        fragment_id="doc-frag-001", type="text", content=Content(text="Кронштейн АБВГ.123456.001 Сталь 20"),
+        position=Position(page=1, bbox=[0.0, 0.0, 1.0, 1.0], order=1),
+        confidence=0.7, completeness=1.0,
+        provenance=Provenance(method="tesseract", strategy_level=4, source="raster"),
+    )
+
+
+def _crop_fragment() -> Fragment:
+    # Вырезка MinerU (картинка вида на странице): в первой фазе не читается.
+    return Fragment(
+        fragment_id="doc-frag-002", type="image", content=Content(image_ref=SHEET_URI),
+        position=Position(page=1, bbox=[0.1, 0.1, 0.6, 0.6], order=2),
+        confidence=0.9, completeness=1.0,
+        provenance=Provenance(method="mineru_image", strategy_level=2, source="raster"),
+    )
+
+
+def _storage(temp_storage):
+    from tests.fixtures import synthetic_sheet as sheet
+
+    temp_storage.write_file(SHEET_URI, sheet.png_bytes())
+    return temp_storage
+
+
+def _run(temp_storage, monkeypatch, flags, with_crop=False, **kwargs):
+    from core.drawing_processor import DrawingProcessor
+
+    for name, value in flags.items():
+        monkeypatch.setattr(settings, name, value)
+    qwen = RecordingQwen()
+    processor = DrawingProcessor(_storage(temp_storage), qwen=qwen)
+    source = [_ocr_fragment()] + ([_crop_fragment()] if with_crop else [])
+    fragments = processor.enrich_fragments(source, dict(META), **kwargs)
+    document = DocumentResult(
+        s3_fileid=META["s3_fileid"], document_metadata=DocumentMetadata(doc_id="doc"),
+        fragments=fragments,
+    ).model_dump(mode="json")
+    return document, qwen, processor
+
+
+GOLDEN_CASES = {
+    "defaults": ({}, False),
+    "crop": ({}, True),
+    "full": (FULL_FLAGS, False),
+    "full_crop": (FULL_FLAGS, True),
+}
+
+
+def _golden_snapshot(temp_storage, monkeypatch):
+    snapshot = {}
+    for name, (flags, with_crop) in GOLDEN_CASES.items():
+        with monkeypatch.context() as patch:
+            document, qwen, _ = _run(temp_storage, patch, flags, with_crop=with_crop)
+        snapshot[name] = {"document": document, "calls": [call for call, _ in qwen.calls]}
+    return snapshot
+
+
+pytest.importorskip("PIL")
+
+
+def test_flag_off_matches_golden(temp_storage, monkeypatch):
+    # Снимок снят на коде до двухфазного чтения (база 0336916): без флага —
+    # те же фрагменты и те же вызовы модели, байт в байт.
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    assert _golden_snapshot(temp_storage, monkeypatch) == golden
+
+
+def test_phase_without_flag_is_ignored(temp_storage, monkeypatch):
+    # Фаза без флага не действует: тот же результат, что и без неё.
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))["full_crop"]
+    document, qwen, processor = _run(temp_storage, monkeypatch, FULL_FLAGS, with_crop=True, phase="partial")
+    assert document == golden["document"]
+    assert [call for call, _ in qwen.calls] == golden["calls"]
+    assert processor.phase1_deferred is False
+
+
+@pytest.mark.parametrize("flags", [FULL_FLAGS, {**FULL_FLAGS, "DRAWING_TITLE_BLOCK_PASS": False}])
+def test_phase1_reads_only_stamp(temp_storage, monkeypatch, flags):
+    document, qwen, processor = _run(
+        temp_storage, monkeypatch, {**flags, "DRAWING_TWO_PHASE": True}, with_crop=True, phase="partial",
+    )
+    calls = [call for call, _ in qwen.calls]
+    expected = (["read_title_block_fields", "read_side_column"] if flags["DRAWING_TITLE_BLOCK_PASS"]
+                else ["read_title_block"])
+    assert calls == expected
+    assert processor.phase1_deferred is True
+    by_id = {f["fragment_id"]: f for f in document["fragments"]}
+    stamp = by_id["doc-stamp-001"]
+    assert stamp["type"] == "drawing"
+    assert stamp["content"]["structured_payload"]["stamp_only"] is True
+    # Текст лестницы остаётся, вырезка ждёт второй фазы картинкой, без пометок.
+    assert by_id["doc-frag-001"]["type"] == "text"
+    assert by_id["doc-frag-002"]["type"] == "image"
+    # У штампа — только прежняя пометка любого чертёжного фрагмента (та же у
+    # полного чтения и у DRAWING_STAMP_ALL_PAGES); новых имён нет.
+    assert stamp["warnings"] == ["DRAWING_COMPLETENESS_UNKNOWN"]
+    assert not by_id["doc-frag-001"]["warnings"] and not by_id["doc-frag-002"]["warnings"]
+    assert not by_id["doc-frag-002"]["review_required"]
+
+
+def test_phase1_stamp_crop_equals_full_read(temp_storage, monkeypatch):
+    # Вырезка штампа первой фазы — та же, что у полного чтения: ответ
+    # второй фазы берётся из кэша модели.
+    flags = {**FULL_FLAGS, "DRAWING_TWO_PHASE": True}
+    _, full, _ = _run(temp_storage, monkeypatch, flags)
+    _, partial, _ = _run(temp_storage, monkeypatch, flags, phase="partial")
+    stamp_calls = lambda qwen: [c for c in qwen.calls if c[0] in ("read_title_block_fields", "read_side_column")]  # noqa: E731
+    assert stamp_calls(partial) == stamp_calls(full) and stamp_calls(partial)
+
+
+@pytest.mark.parametrize("extra", [
+    {},
+    # Сетка штампа не найдена: запасное место по ГОСТ по разрешению листа —
+    # то, чем прежний `_stamp_page` отличался от `_process`.
+    {"DRAWING_VISION_ENABLED": False, "DRAWING_STAMP_FALLBACK_GOST": True},
+])
+def test_phase1_stamp_cache_key_equal(temp_storage, monkeypatch, extra):
+    # Ключ кэша ответов модели — байты вырезки и подсказка: вырезка штампа
+    # первой фазы байт в байт та же, что у полного чтения листа.
+    from core.drawing_processor import DrawingProcessor
+
+    for name, value in {**FULL_FLAGS, "DRAWING_TWO_PHASE": True, **extra}.items():
+        monkeypatch.setattr(settings, name, value)
+    crops = {}
+    for phase in (None, "partial"):
+        qwen = RecordingQwen()
+        captured = []
+        original = qwen.read_title_block_fields
+
+        def fields(image, captured=captured, original=original):
+            captured.append(image.tobytes())
+            return original(image)
+
+        qwen.read_title_block_fields = fields
+        processor = DrawingProcessor(_storage(temp_storage), qwen=qwen)
+        processor.enrich_fragments([_ocr_fragment()], dict(META), phase=phase)
+        crops[phase] = captured
+    assert crops["partial"] and crops["partial"] == crops[None]
+
+
+def test_phase1_transcribe_on_poor_scan(temp_storage, monkeypatch):
+    flags = {**FULL_FLAGS, "DRAWING_TWO_PHASE": True, "DRAWING_PHASE1_TRANSCRIBE": True,
+             "DRAWING_PHASE1_TRANSCRIBE_MIN_CHARS": 1000}
+    document, qwen, _ = _run(temp_storage, monkeypatch, flags, phase="partial")
+    assert "transcribe" in [call for call, _ in qwen.calls]
+    stamp = next(f for f in document["fragments"] if f["fragment_id"] == "doc-stamp-001")
+    assert stamp["content"]["structured_payload"]["transcript_line_count"] == 2
+    # Текста хватает — весь текст не читается.
+    flags["DRAWING_PHASE1_TRANSCRIBE_MIN_CHARS"] = 5
+    _, qwen, _ = _run(temp_storage, monkeypatch, flags, phase="partial")
+    assert "transcribe" not in [call for call, _ in qwen.calls]
+
+
+def test_phase1_no_stamp_is_not_unrecognized(temp_storage, monkeypatch):
+    # Штамп не прочитан: лист ждёт второй фазы, DRAWING_NOT_RECOGNIZED нет.
+    from core.drawing_processor import DrawingProcessor
+
+    for name, value in {**FULL_FLAGS, "DRAWING_TWO_PHASE": True}.items():
+        monkeypatch.setattr(settings, name, value)
+    qwen = RecordingQwen()
+    qwen.read_title_block_fields = lambda image: None
+    processor = DrawingProcessor(_storage(temp_storage), qwen=qwen)
+    fragments = processor.enrich_fragments([_ocr_fragment()], dict(META), phase="partial")
+    assert processor.phase1_deferred is True
+    assert [f.fragment_id for f in fragments] == ["doc-frag-001"]
+    assert not fragments[0].warnings and not fragments[0].review_required
+
+
+# --- сверка первой фазы (drawing_route.settle) ------------------------------
+
+class _Normalizer:
+    def normalize_with_flags(self, reserve, metadata):
+        restored = _ocr_fragment()
+        restored.fragment_id = "doc-ocr-001"
+        return [restored], [{"from": "reserve"}]
+
+
+def _parse_result(with_reserve=True):
+    from core.models.parse_result import ParseResult
+
+    result = ParseResult(parser_name="mineru", pages_count=1) if "pages_count" in ParseResult.model_fields \
+        else ParseResult(parser_name="mineru")
+    if with_reserve:
+        result.fallback_reserve = ParseResult(parser_name="tesseract")
+    return result
+
+
+def test_settle_phase1_keeps_reserve_without_degradation():
+    from core.ladder import drawing_route
+
+    parse_result = _parse_result()
+    fragments, flags = drawing_route.settle([], parse_result, {"source_path": "x"}, _Normalizer(), phase1=True)
+    assert [f.fragment_id for f in fragments] == ["doc-ocr-001"]
+    assert not fragments[0].review_required
+    assert flags == {"doc-ocr-001": {"from": "reserve"}}
+    route = parse_result.ladder["drawing_route"]
+    assert route["phase1"] is True and route["won"] is False and route["lost"] is False
+    assert parse_result.degraded == []
+    assert not parse_result.ladder.get("fallback_won")
+    assert parse_result.fallback_reserve is None
+    assert drawing_route.lost(parse_result) is False
+    assert drawing_route.thinner_kept(parse_result) is False
+    assert drawing_route.reprocess_candidate([], parse_result) == []
+
+
+def test_settle_without_phase1_unchanged():
+    from core.ladder import drawing_route
+
+    parse_result = _parse_result(with_reserve=False)
+    assert drawing_route.settle([], parse_result, {}, _Normalizer()) == ([], {})
+    assert "drawing_route" not in parse_result.ladder

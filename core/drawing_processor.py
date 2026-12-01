@@ -230,6 +230,11 @@ class DrawingProcessor:
     _source_cache: Optional[Dict[str, bytes]] = None
     _pdf_cache: Optional[Dict[str, Any]] = None
     _source_uri: str = ""
+    # Первая фаза двухфазного чтения (DRAWING_TWO_PHASE): только на время
+    # документа. `phase1_deferred` — итог для задачи: часть чтения моделью
+    # отложена до второй фазы (листы прочитаны штампом, вырезки не читались).
+    _phase1: bool = False
+    phase1_deferred: bool = False
 
     def __init__(
         self,
@@ -355,11 +360,7 @@ class DrawingProcessor:
                 and not text_only and log_page is None):
             # Рамка и сетка штампа не нашлись: штамп — по месту по ГОСТ.
             # С DRAWING_NATIVE_TILES — всегда: вырезка в родном разрешении.
-            fallback = (
-                drawing_vision.fallback_title_block(layout, dpi=_image_dpi(image))
-                if settings.DRAWING_STAMP_FALLBACK_GOST
-                else drawing_vision.fallback_title_block(layout)
-            )
+            fallback = self._fallback_title_region(layout, image)
             if fallback is not None:
                 regions.insert(0, fallback)
                 payload["title_block_fallback"] = True
@@ -1089,19 +1090,27 @@ class DrawingProcessor:
         return fragment
 
     def enrich_fragments(
-        self, fragments: List[Fragment], metadata: Dict[str, Any]
+        self, fragments: List[Fragment], metadata: Dict[str, Any],
+        phase: Optional[str] = None,
     ) -> List[Fragment]:
         """
         Заменяет image-фрагменты на drawing-фрагменты там, где получилось, и
         отдельно разбирает лист целиком, если сам документ — растровый
         чертёж. Без второго обработчик молчал на сканах и фотографиях
         чертежей: фрагмента `image` в таком документе нет.
+
+        `phase="partial"` (только с DRAWING_TWO_PHASE) — первая фаза: лист
+        читается одним проходом штампа, текст лестницы остаётся в документе,
+        вырезки MinerU и остальные проходы модели ждут второй фазы.
         """
+        self._phase1 = bool(settings.DRAWING_TWO_PHASE and phase == "partial")
+        self.phase1_deferred = False
         # Рамки полей листов для дочитывания после сведения D3 (оба флага):
         # по (image_ref, страница) — так их находит фрагмент листа. Живут
         # только на время документа.
         self._reread_crops = (
-            {} if settings.DRAWING_DISPUTED_REREAD and settings.DRAWING_READINGS_RECONCILED else None
+            {} if settings.DRAWING_DISPUTED_REREAD and settings.DRAWING_READINGS_RECONCILED
+            and not self._phase1 else None
         )
         # Картинки MinerU во весь лист — только этого документа: обработчик
         # живёт дольше документа, и ссылка прошлого документа не должна
@@ -1122,6 +1131,7 @@ class DrawingProcessor:
             self._reread_crops = None
             self._whole_images = set()
             self._what_drawn_sheets = None
+            self._phase1 = False
             self._drop_source_cache()
 
     def _enrich_fragments(
@@ -1175,6 +1185,12 @@ class DrawingProcessor:
                 # допуска — то есть потерялись бы.
                 result.append(fragment)
                 continue
+            if self._phase1:
+                # Первая фаза: вырезка вида ждёт полного чтения и остаётся
+                # картинкой — без пометок, она не потеряна, а отложена.
+                self.phase1_deferred = True
+                result.append(fragment)
+                continue
             if settings.DRAWING_CROP_GATE:
                 gate = self._crop_gate(fragment, crops_sent)
                 if gate == _CROP_CAPPED:
@@ -1225,7 +1241,10 @@ class DrawingProcessor:
                 result.insert(index, sheet)
         elif sheets:
             result[0:0] = sheets
-        elif not any(f.type == "drawing" for f in result) and self._source_is_raster_drawing(metadata):
+        elif (not any(f.type == "drawing" for f in result) and not self.phase1_deferred
+              and self._source_is_raster_drawing(metadata)):
+            # Первая фаза без прочитанного штампа — лист не «не распознан», а
+            # ждёт полного чтения: пометки нет.
             for fragment in result:
                 fragment.review_required = True
                 fragment.warnings = list(dict.fromkeys(fragment.warnings + ["DRAWING_NOT_RECOGNIZED"]))
@@ -1249,7 +1268,7 @@ class DrawingProcessor:
             # До размещения полей: рамки ещё в долях выправленного листа —
             # того, что уходит в модель.
             self._what_drawn_pass(result)
-        if settings.DRAWING_RESCAN_POOR_OCR_PAGES:
+        if settings.DRAWING_RESCAN_POOR_OCR_PAGES and not self._phase1:
             result.extend(self._rescan_poor_pages(result, metadata))
         if settings.DRAWING_STAMP_ALL_PAGES:
             try:
@@ -1258,7 +1277,7 @@ class DrawingProcessor:
                 raise
             except Exception as exc:  # noqa: BLE001 — штамп страниц не роняет документ
                 logger.error("Штамп страниц без полей штампа не прочитан: %s", exc)
-        if settings.DRAWING_ROUTE_SHEET_TEXT_VLM:
+        if settings.DRAWING_ROUTE_SHEET_TEXT_VLM and not self._phase1:
             # C8: штамп и ТТ страницы-чертежа — модели, а не OCR. После
             # штампа всех страниц: страница, штамп которой уже прочитан, не
             # читается второй раз.
@@ -1589,19 +1608,42 @@ class DrawingProcessor:
                 sheets.append(sheet)
         return sheets
 
-    def _stamp_page(self, source_uri: str, metadata: Dict[str, Any], page: int) -> Optional[Fragment]:
+    def _stamp_page(self, source_uri: str, metadata: Dict[str, Any], page: int,
+                    process_rule: bool = False, transcribe: bool = False) -> Optional[Fragment]:
+        """
+        Отдельный фрагмент штампа страницы.
+
+        `process_rule` — первая фаза (DRAWING_TWO_PHASE): область штампа
+        выбирается ровно как в `_process` (запасное место по ГОСТ — только с
+        DRAWING_STAMP_FALLBACK/DRAWING_NATIVE_TILES и с разрешением листа).
+        Иначе вырезка другая, и вторая фаза не берёт ответ штампа из
+        VLM_RESPONSE_CACHE, а платит за него ещё раз. `transcribe` — первая
+        фаза плохого скана (DRAWING_PHASE1_TRANSCRIBE): ещё и весь текст листа.
+        """
         image = self._open(source_uri, page)
         if image is None:
             return None
         layout = drawing_vision.analyse(image) if self.vision_enabled else drawing_vision.plain(image)
-        region = layout.title_block or drawing_vision.fallback_title_block(layout)
-        if region is None:
+        if process_rule:
+            region = layout.title_block
+            if region is None and (settings.DRAWING_STAMP_FALLBACK or settings.DRAWING_NATIVE_TILES):
+                region = self._fallback_title_region(layout, image)
+        else:
+            region = layout.title_block or drawing_vision.fallback_title_block(layout)
+        if region is None and not transcribe:
             return None
         fields: List[Dict[str, Any]] = []
         payload: Dict[str, Any] = {"layout": layout.as_dict(), "tables": [], "stamp_only": True,
                                    "coordinate_reference": "deskewed_page"}
         native = self._native_sheet(source_uri, page, image, layout)
-        if not self._read_title_block(layout, region, fields, payload, native=native) or not fields:
+        read = region is not None and self._read_title_block(layout, region, fields, payload, native=native)
+        lines: Optional[List[str]] = None
+        if transcribe:
+            missing: List[Dict[str, Any]] = []
+            lines = self._transcribe(layout.image, payload, missing, gpu_gate.budget_now())
+            if lines:
+                payload["transcript_lines"] = lines
+        if not lines and (not read or not fields):
             return None
         anchor = Fragment(
             fragment_id=f"{metadata.get('doc_id') or 'doc'}-stamp-{page:03d}",
@@ -1613,12 +1655,67 @@ class DrawingProcessor:
         )
         result = {
             "detected_count": len(fields), "parsed_fields": fields,
-            "avg_confidence": sum(f["confidence"] for f in fields) / len(fields),
+            "avg_confidence": sum(f["confidence"] for f in fields) / len(fields) if fields else 0.0,
             "completeness": None, "structure_score": 0.0, "missing_regions": [], "warnings": [],
             "completeness_mechanisms": {}, "mode": MODE_VISION_VLM, "payload": payload,
         }
         logger.info("Штамп страницы %d прочитан отдельно: граф %d", page, len(fields))
         return self.build_fragment(result, anchor, metadata)
+
+    @staticmethod
+    def _fallback_title_region(layout, image) -> Optional[drawing_vision.Region]:
+        """
+        Запасное место штампа по ГОСТ, как его берёт `_process`: с
+        DRAWING_STAMP_FALLBACK_GOST — по разрешению листа. Одно правило на
+        `_process` и первую фазу: вырезка штампа одна и та же, и ответ
+        модели второй раз берётся из кэша.
+        """
+        if settings.DRAWING_STAMP_FALLBACK_GOST:
+            return drawing_vision.fallback_title_block(layout, dpi=_image_dpi(image))
+        return drawing_vision.fallback_title_block(layout)
+
+    def _phase1_sheets(
+        self, source_uri: str, metadata: Dict[str, Any], pages: List[Any],
+        fragments: List[Fragment],
+    ) -> List[Fragment]:
+        """
+        Первая фаза листов (DRAWING_TWO_PHASE): по листу — один проход штампа
+        (с боковой колонкой), текст лестницы остаётся в документе. Лист без
+        прочитанного штампа не теряется и не помечается: его прочитает вторая
+        фаза. С DRAWING_PHASE1_TRANSCRIBE лист, у которого текста лестницы
+        мало (плохой скан), читается и проходом «весь текст листа».
+        """
+        ladder_chars = _ladder_chars_by_page(fragments) if settings.DRAWING_PHASE1_TRANSCRIBE else {}
+        sheets: List[Fragment] = []
+        for page in pages:
+            left = deadline.remaining()
+            if left is not None and left < settings.VLM_TIMEOUT:
+                logger.warning("Первая фаза: штамп листа %s стр. %s не прочитан — до срока задачи %.0f с",
+                               source_uri, page, left)
+                break
+            self.phase1_deferred = True
+            transcribe = (settings.DRAWING_PHASE1_TRANSCRIBE
+                          and ladder_chars.get(int(page), 0) < settings.DRAWING_PHASE1_TRANSCRIBE_MIN_CHARS)
+            try:
+                # Те же часы и контекст вызовов, что у листа в `process`.
+                with gpu_gate.budget_clock():
+                    tokens = self._sheet_context(int(page), None)
+                    try:
+                        sheet = self._stamp_page(source_uri, metadata, int(page),
+                                                 process_rule=True, transcribe=transcribe)
+                    finally:
+                        for reset, token in reversed(tokens):
+                            reset(token)
+            except (SoftTimeLimitExceeded, deadline.Cancelled):
+                raise
+            except Exception as exc:  # noqa: BLE001 — штамп не роняет документ
+                logger.error("Первая фаза: штамп листа %s стр. %s не прочитан: %s", source_uri, page, exc)
+                continue
+            if sheet is not None:
+                sheets.append(sheet)
+        logger.info("Первая фаза %s: листов %d, штампов прочитано %d — полное чтение отложено",
+                    source_uri, len(pages), len(sheets))
+        return sheets
 
     # -------------------------------------------------- лист-картинка целиком
     def _sheet_drawings(
@@ -1680,6 +1777,16 @@ class DrawingProcessor:
         ]
         self._mineru_tables = _tables_by_page(fragments)
         self._layer_lines = _layer_lines_by_page(fragments)
+        if self._phase1:
+            sheets = self._phase1_sheets(source_uri, metadata, chosen, fragments)
+            if skipped and (sheets or fragments):
+                # Листы за пределом DRAWING_MAX_SHEETS не читает и вторая
+                # фаза — пометка та же, что сегодня.
+                carrier = sheets[0] if sheets else fragments[0]
+                note = "DRAWING_SHEETS_SKIPPED:" + ",".join(str(page) for page in skipped)
+                carrier.review_required = True
+                carrier.warnings = list(dict.fromkeys(carrier.warnings + [note]))
+            return sheets
         readings = self._read_sheets(source_uri, metadata, chosen, full_read, fields_of)
         # Листы, начатые и потерянные (исключение листа, таймаут чтения
         # модели, пустой ответ), — DRAWING_LOST_SHEETS_SKIPPED.
@@ -2632,6 +2739,24 @@ def _tables_by_page(fragments: List[Fragment]) -> Dict[int, List[Tuple[List[floa
             continue          # рамка не в долях листа: сравнить не с чем
         tables.setdefault(int(fragment.position.page), []).append((bbox, len(data.rows or [])))
     return tables
+
+
+def _ladder_chars_by_page(fragments: List[Fragment]) -> Dict[int, int]:
+    """
+    Символы текста лестницы по страницам (без пробелов): текст и ячейки
+    таблиц всех нечертёжных фрагментов. Мерило плохого скана для
+    DRAWING_PHASE1_TRANSCRIBE.
+    """
+    chars: Dict[int, int] = {}
+    for fragment in fragments:
+        if fragment.type == "drawing" or fragment.position is None:
+            continue
+        content = fragment.content
+        parts = [content.text or ""]
+        parts += [str(cell) for row in getattr(content.table_data, "rows", None) or [] for cell in row]
+        page = int(fragment.position.page)
+        chars[page] = chars.get(page, 0) + sum(len("".join(part.split())) for part in parts)
+    return chars
 
 
 def _layer_lines_by_page(fragments: List[Fragment]) -> Dict[int, int]:
