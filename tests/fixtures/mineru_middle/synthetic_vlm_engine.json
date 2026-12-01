@@ -1,0 +1,426 @@
+{
+ "pdf_info": [
+  {
+   "preproc_blocks": [
+    {
+     "bbox": [
+      70,
+      46,
+      239,
+      63
+     ],
+     "type": "title",
+     "angle": 0,
+     "lines": [
+      {
+       "bbox": [
+        70,
+        46,
+        239,
+        63
+       ],
+       "spans": [
+        {
+         "bbox": [
+          70,
+          46,
+          239,
+          63
+         ],
+         "type": "text",
+         "content": "Section 1. Specification"
+        }
+       ]
+      }
+     ],
+     "index": 0
+    },
+    {
+     "bbox": [
+      69,
+      79,
+      338,
+      92
+     ],
+     "type": "text",
+     "angle": 0,
+     "lines": [
+      {
+       "bbox": [
+        69,
+        79,
+        338,
+        92
+       ],
+       "spans": [
+        {
+         "bbox": [
+          69,
+          79,
+          338,
+          92
+         ],
+         "type": "text",
+         "content": "Serial No. 230389, designation TADU 421451.003 RE."
+        }
+       ]
+      }
+     ],
+     "index": 1,
+     "merge_prev": false
+    },
+    {
+     "type": "table",
+     "bbox": [
+      70,
+      117,
+      514,
+      232
+     ],
+     "blocks": [
+      {
+       "bbox": [
+        70,
+        117,
+        514,
+        232
+       ],
+       "type": "table_body",
+       "angle": 0,
+       "lines": [
+        {
+         "bbox": [
+          70,
+          117,
+          514,
+          232
+         ],
+         "spans": [
+          {
+           "bbox": [
+            70,
+            117,
+            514,
+            232
+           ],
+           "type": "table",
+           "html": "<table><tr><td>Pos</td><td>Name</td><td>Name</td><td>Name</td></tr><tr><td>R1C0</td><td>val 1</td><td>val 2</td><td>val 3</td></tr><tr><td>R2C0</td><td>val 2</td><td>val 4</td><td>val 6</td></tr><tr><td>R3C0</td><td>val 3</td><td>val 6</td><td>val 9</td></tr><tr><td>R4C0</td><td>val 4</td><td>val 8</td><td>val 12</td></tr></table>",
+           "image_path": "c2f9bf08c4209710884fc44cc0f52291e64612070740994cda4632c75223bea1.jpg"
+          }
+         ]
+        }
+       ],
+       "index": 2
+      }
+     ],
+     "index": 2
+    },
+    {
+     "bbox": [
+      69,
+      289,
+      249,
+      303
+     ],
+     "type": "text",
+     "angle": 0,
+     "lines": [
+      {
+       "bbox": [
+        69,
+        289,
+        249,
+        303
+       ],
+       "spans": [
+        {
+         "bbox": [
+          69,
+          289,
+          249,
+          303
+         ],
+         "type": "text",
+         "content": "Formula: "
+        },
+        {
+         "bbox": [
+          69,
+          289,
+          249,
+          303
+         ],
+         "type": "inline_equation",
+         "content": "E = m c^2"
+        },
+        {
+         "bbox": [
+          69,
+          289,
+          249,
+          303
+         ],
+         "type": "text",
+         "content": " and "
+        },
+        {
+         "bbox": [
+          69,
+          289,
+          249,
+          303
+         ],
+         "type": "inline_equation",
+         "content": "x = (a + b)/2"
+        },
+        {
+         "bbox": [
+          69,
+          289,
+          249,
+          303
+         ],
+         "type": "text",
+         "content": "."
+        }
+       ]
+      }
+     ],
+     "index": 3,
+     "merge_prev": false
+    }
+   ],
+   "discarded_blocks": [
+    {
+     "bbox": [
+      70,
+      792,
+      120,
+      802
+     ],
+     "type": "page_number",
+     "angle": 0,
+     "lines": [
+      {
+       "bbox": [
+        70,
+        792,
+        120,
+        802
+       ],
+       "spans": [
+        {
+         "bbox": [
+          70,
+          792,
+          120,
+          802
+         ],
+         "type": "text",
+         "content": "Page footer 1"
+        }
+       ]
+      }
+     ],
+     "index": 4
+    }
+   ],
+   "page_size": [
+    595,
+    842
+   ],
+   "page_idx": 0,
+   "para_blocks": [
+    {
+     "bbox": [
+      70,
+      46,
+      239,
+      63
+     ],
+     "type": "title",
+     "angle": 0,
+     "lines": [
+      {
+       "bbox": [
+        70,
+        46,
+        239,
+        63
+       ],
+       "spans": [
+        {
+         "bbox": [
+          70,
+          46,
+          239,
+          63
+         ],
+         "type": "text",
+         "content": "Section 1. Specification"
+        }
+       ]
+      }
+     ],
+     "index": 0
+    },
+    {
+     "bbox": [
+      69,
+      79,
+      338,
+      92
+     ],
+     "type": "text",
+     "angle": 0,
+     "lines": [
+      {
+       "bbox": [
+        69,
+        79,
+        338,
+        92
+       ],
+       "spans": [
+        {
+         "bbox": [
+          69,
+          79,
+          338,
+          92
+         ],
+         "type": "text",
+         "content": "Serial No. 230389, designation TADU 421451.003 RE."
+        }
+       ]
+      }
+     ],
+     "index": 1,
+     "merge_prev": false
+    },
+    {
+     "type": "table",
+     "bbox": [
+      70,
+      117,
+      514,
+      232
+     ],
+     "blocks": [
+      {
+       "bbox": [
+        70,
+        117,
+        514,
+        232
+       ],
+       "type": "table_body",
+       "angle": 0,
+       "lines": [
+        {
+         "bbox": [
+          70,
+          117,
+          514,
+          232
+         ],
+         "spans": [
+          {
+           "bbox": [
+            70,
+            117,
+            514,
+            232
+           ],
+           "type": "table",
+           "html": "<table><tr><td>Pos</td><td>Name</td><td>Name</td><td>Name</td></tr><tr><td>R1C0</td><td>val 1</td><td>val 2</td><td>val 3</td></tr><tr><td>R2C0</td><td>val 2</td><td>val 4</td><td>val 6</td></tr><tr><td>R3C0</td><td>val 3</td><td>val 6</td><td>val 9</td></tr><tr><td>R4C0</td><td>val 4</td><td>val 8</td><td>val 12</td></tr></table>",
+           "image_path": "c2f9bf08c4209710884fc44cc0f52291e64612070740994cda4632c75223bea1.jpg"
+          }
+         ]
+        }
+       ],
+       "index": 2
+      }
+     ],
+     "index": 2
+    },
+    {
+     "bbox": [
+      69,
+      289,
+      249,
+      303
+     ],
+     "type": "text",
+     "angle": 0,
+     "lines": [
+      {
+       "bbox": [
+        69,
+        289,
+        249,
+        303
+       ],
+       "spans": [
+        {
+         "bbox": [
+          69,
+          289,
+          249,
+          303
+         ],
+         "type": "text",
+         "content": "Formula: "
+        },
+        {
+         "bbox": [
+          69,
+          289,
+          249,
+          303
+         ],
+         "type": "inline_equation",
+         "content": "E = m c^2"
+        },
+        {
+         "bbox": [
+          69,
+          289,
+          249,
+          303
+         ],
+         "type": "text",
+         "content": " and "
+        },
+        {
+         "bbox": [
+          69,
+          289,
+          249,
+          303
+         ],
+         "type": "inline_equation",
+         "content": "x = (a + b)/2"
+        },
+        {
+         "bbox": [
+          69,
+          289,
+          249,
+          303
+         ],
+         "type": "text",
+         "content": "."
+        }
+       ]
+      }
+     ],
+     "index": 3,
+     "merge_prev": false
+    }
+   ]
+  }
+ ],
+ "_backend": "vlm",
+ "_version_name": "3.4.5"
+}

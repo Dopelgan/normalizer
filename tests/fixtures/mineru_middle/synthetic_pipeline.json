@@ -1,0 +1,431 @@
+{
+ "pdf_info": [
+  {
+   "preproc_blocks": [
+    {
+     "score": 0.9217,
+     "bbox": [
+      69,
+      45,
+      239,
+      64
+     ],
+     "index": 1,
+     "type": "title",
+     "lines": [
+      {
+       "bbox": [
+        71,
+        46,
+        238,
+        63
+       ],
+       "spans": [
+        {
+         "bbox": [
+          71,
+          46,
+          238,
+          63
+         ],
+         "type": "text",
+         "content": "Section 1. Specification",
+         "score": 1.0
+        }
+       ]
+      }
+     ],
+     "level": 2
+    },
+    {
+     "score": 0.8924,
+     "bbox": [
+      69,
+      79,
+      338,
+      93
+     ],
+     "index": 2,
+     "type": "text",
+     "lines": [
+      {
+       "bbox": [
+        71,
+        80,
+        337,
+        93
+       ],
+       "spans": [
+        {
+         "bbox": [
+          71,
+          80,
+          337,
+          93
+         ],
+         "type": "text",
+         "content": "Serial No. 230389, designation TADU 421451.003 RE.",
+         "score": 1.0
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "table",
+     "bbox": [
+      70,
+      118,
+      512,
+      229
+     ],
+     "blocks": [
+      {
+       "score": 0.9888,
+       "bbox": [
+        70,
+        118,
+        512,
+        229
+       ],
+       "index": 3,
+       "type": "table_body",
+       "lines": [
+        {
+         "bbox": [
+          70,
+          118,
+          512,
+          229
+         ],
+         "spans": [
+          {
+           "bbox": [
+            70,
+            118,
+            512,
+            229
+           ],
+           "type": "table",
+           "html": "<table><tr><td rowspan=1 colspan=1>Pos</td><td rowspan=1 colspan=1>Name</td><td rowspan=1 colspan=1>Name</td><td rowspan=1 colspan=1>Name</td></tr><tr><td rowspan=1 colspan=1>R1C0</td><td rowspan=1 colspan=1>val 1</td><td rowspan=1 colspan=1>val 2</td><td rowspan=1 colspan=1>val 3</td></tr><tr><td rowspan=1 colspan=1>R2C0</td><td rowspan=1 colspan=1>val 2</td><td rowspan=1 colspan=1>val 4</td><td rowspan=1 colspan=1>val 6</td></tr><tr><td rowspan=1 colspan=1>R3C0</td><td rowspan=1 colspan=1>val 3</td><td rowspan=1 colspan=1>val 6</td><td rowspan=1 colspan=1>val 9</td></tr><tr><td rowspan=1 colspan=1>R4C0</td><td rowspan=1 colspan=1>val 4</td><td rowspan=1 colspan=1>val 8</td><td rowspan=1 colspan=1>val 12</td></tr></table>",
+           "image_path": "b31d1ee3a7bf489277d65bd80939ee70919af49dd0c46d5b6967471aca065e05.jpg"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "index": 3,
+     "score": 0.9888
+    },
+    {
+     "score": 0.8793,
+     "bbox": [
+      69,
+      289,
+      248,
+      303
+     ],
+     "index": 4,
+     "type": "text",
+     "lines": [
+      {
+       "bbox": [
+        70,
+        289,
+        245,
+        302
+       ],
+       "spans": [
+        {
+         "bbox": [
+          70,
+          289,
+          115,
+          302
+         ],
+         "type": "text",
+         "content": "Formula:",
+         "score": 1.0
+        },
+        {
+         "bbox": [
+          117,
+          289,
+          168,
+          301
+         ],
+         "type": "inline_equation",
+         "content": "\\mathsf { E } = \\mathsf { m } \\mathsf { c } ^ { \\wedge 2 }",
+         "score": 0.5711
+        },
+        {
+         "bbox": [
+          168,
+          289,
+          189,
+          302
+         ],
+         "type": "text",
+         "content": "and",
+         "score": 1.0
+        },
+        {
+         "bbox": [
+          190,
+          290,
+          245,
+          302
+         ],
+         "type": "inline_equation",
+         "content": "{ \\sf x } = ( { \\sf a } + { \\sf b } ) / 2",
+         "score": 0.5907
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "page_idx": 0,
+   "page_size": [
+    595,
+    842
+   ],
+   "discarded_blocks": [
+    {
+     "score": 0.8754,
+     "bbox": [
+      70,
+      792,
+      120,
+      802
+     ],
+     "index": 5,
+     "type": "page_number",
+     "lines": [
+      {
+       "bbox": [
+        71,
+        793,
+        119,
+        802
+       ],
+       "spans": [
+        {
+         "bbox": [
+          71,
+          793,
+          119,
+          802
+         ],
+         "type": "text",
+         "content": "Page footer 1",
+         "score": 1.0
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "para_blocks": [
+    {
+     "score": 0.9217,
+     "bbox": [
+      69,
+      45,
+      239,
+      64
+     ],
+     "index": 1,
+     "type": "title",
+     "lines": [
+      {
+       "bbox": [
+        71,
+        46,
+        238,
+        63
+       ],
+       "spans": [
+        {
+         "bbox": [
+          71,
+          46,
+          238,
+          63
+         ],
+         "type": "text",
+         "content": "Section 1. Specification",
+         "score": 1.0
+        }
+       ]
+      }
+     ],
+     "level": 2
+    },
+    {
+     "score": 0.8924,
+     "bbox": [
+      69,
+      79,
+      338,
+      93
+     ],
+     "index": 2,
+     "type": "text",
+     "lines": [
+      {
+       "bbox": [
+        71,
+        80,
+        337,
+        93
+       ],
+       "spans": [
+        {
+         "bbox": [
+          71,
+          80,
+          337,
+          93
+         ],
+         "type": "text",
+         "content": "Serial No. 230389, designation TADU 421451.003 RE.",
+         "score": 1.0
+        }
+       ]
+      }
+     ],
+     "bbox_fs": [
+      71,
+      80,
+      337,
+      93
+     ]
+    },
+    {
+     "type": "table",
+     "bbox": [
+      70,
+      118,
+      512,
+      229
+     ],
+     "blocks": [
+      {
+       "score": 0.9888,
+       "bbox": [
+        70,
+        118,
+        512,
+        229
+       ],
+       "index": 3,
+       "type": "table_body",
+       "lines": [
+        {
+         "bbox": [
+          70,
+          118,
+          512,
+          229
+         ],
+         "spans": [
+          {
+           "bbox": [
+            70,
+            118,
+            512,
+            229
+           ],
+           "type": "table",
+           "html": "<table><tr><td rowspan=1 colspan=1>Pos</td><td rowspan=1 colspan=1>Name</td><td rowspan=1 colspan=1>Name</td><td rowspan=1 colspan=1>Name</td></tr><tr><td rowspan=1 colspan=1>R1C0</td><td rowspan=1 colspan=1>val 1</td><td rowspan=1 colspan=1>val 2</td><td rowspan=1 colspan=1>val 3</td></tr><tr><td rowspan=1 colspan=1>R2C0</td><td rowspan=1 colspan=1>val 2</td><td rowspan=1 colspan=1>val 4</td><td rowspan=1 colspan=1>val 6</td></tr><tr><td rowspan=1 colspan=1>R3C0</td><td rowspan=1 colspan=1>val 3</td><td rowspan=1 colspan=1>val 6</td><td rowspan=1 colspan=1>val 9</td></tr><tr><td rowspan=1 colspan=1>R4C0</td><td rowspan=1 colspan=1>val 4</td><td rowspan=1 colspan=1>val 8</td><td rowspan=1 colspan=1>val 12</td></tr></table>",
+           "image_path": "b31d1ee3a7bf489277d65bd80939ee70919af49dd0c46d5b6967471aca065e05.jpg"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "index": 3,
+     "score": 0.9888
+    },
+    {
+     "score": 0.8793,
+     "bbox": [
+      69,
+      289,
+      248,
+      303
+     ],
+     "index": 4,
+     "type": "text",
+     "lines": [
+      {
+       "bbox": [
+        70,
+        289,
+        245,
+        302
+       ],
+       "spans": [
+        {
+         "bbox": [
+          70,
+          289,
+          115,
+          302
+         ],
+         "type": "text",
+         "content": "Formula:",
+         "score": 1.0
+        },
+        {
+         "bbox": [
+          117,
+          289,
+          168,
+          301
+         ],
+         "type": "inline_equation",
+         "content": "\\mathsf { E } = \\mathsf { m } \\mathsf { c } ^ { \\wedge 2 }",
+         "score": 0.5711
+        },
+        {
+         "bbox": [
+          168,
+          289,
+          189,
+          302
+         ],
+         "type": "text",
+         "content": "and",
+         "score": 1.0
+        },
+        {
+         "bbox": [
+          190,
+          290,
+          245,
+          302
+         ],
+         "type": "inline_equation",
+         "content": "{ \\sf x } = ( { \\sf a } + { \\sf b } ) / 2",
+         "score": 0.5907
+        }
+       ]
+      }
+     ],
+     "bbox_fs": [
+      70,
+      289,
+      245,
+      302
+     ]
+    }
+   ]
+  }
+ ],
+ "_backend": "pipeline",
+ "_version_name": "3.4.5"
+}

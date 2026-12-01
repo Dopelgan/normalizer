@@ -28,6 +28,9 @@ class ParsedBlock(BaseModel):
     order: Optional[int] = None
     section_title: Optional[str] = None
     confidence: float = 1.0
+    # False — движок оценок не отдаёт (VLM-бэкенд MinerU); confidence тогда
+    # формально 1.0 и в оценках уверенности участвовать не должен.
+    confidence_known: bool = True
     is_fallback: bool = False                     # получен через Tesseract
     page_size: Optional[List[float]] = None       # [width, height] исходной страницы
     # Строки блока с рамками и поворот текста страницы — только при
