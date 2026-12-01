@@ -143,10 +143,91 @@ def phase1_keeps_ocr(metadata) -> bool:
     """
     Разбор первой фазы двухфазного чтения: уровни распознавания не
     пропускаются. Только с флагом и только когда задача пометила разбор
-    (`metadata["drawing_phase"] == "partial"`).
+    (`metadata["drawing_phase"] == "partial"`). С LADDER_FAST_PASS лестница
+    режется до уровня 4 раньше (`fast_pass`, `LadderRouter._parse`): пропуск
+    распознавания без уровня 5 не действует, и лист читает только Tesseract
+    (или никто — выше FAST_PASS_DRAWING_OCR_MAX_PIXELS).
     """
     return bool(settings.DRAWING_TWO_PHASE and settings.LADDER_SKIP_OCR_ON_RASTER_DRAWING
                 and (metadata or {}).get("drawing_phase") == "partial")
+
+
+# Уровни быстрого прохода (LADDER_FAST_PASS): текстовый слой, таблицы
+# офиса и Tesseract. MinerU, восстановление и модель — полному чтению.
+FAST_PASS_MAX_LEVEL = 4
+
+_fast_pass_warned = False
+
+
+def fast_pass(metadata) -> bool:
+    """
+    Разбор быстрого прохода (LADDER_FAST_PASS): только фоновый запрос первой
+    фазы (`metadata["drawing_phase"] == "partial"`, её ставит задача лишь с
+    DRAWING_TWO_PHASE). Флаг без DRAWING_TWO_PHASE не действует — один раз
+    на процесс об этом пишется предупреждение.
+    """
+    global _fast_pass_warned
+    if not settings.LADDER_FAST_PASS:
+        return False
+    if not settings.DRAWING_TWO_PHASE:
+        if not _fast_pass_warned:
+            _fast_pass_warned = True
+            logger.warning("LADDER_FAST_PASS включён без DRAWING_TWO_PHASE — быстрый проход не действует")
+        return False
+    return (metadata or {}).get("drawing_phase") == "partial"
+
+
+def fast_pass_sheet_pixels(context: DocumentContext) -> int:
+    """
+    Пиксели самого крупного листа растрового чертежа в разрешении
+    распознавания: картинка — её размер, скан PDF — страница-чертёж при
+    `OCR_DPI`. 0 — документ не растровый чертёж или размер не узнать.
+    """
+    classification = context.classification
+    if classification.source != SOURCE_RASTER or classification.genre != GENRE_DRAWING:
+        return 0
+    signals = classification.signals or {}
+    if context.kind == filetypes.KIND_IMAGE:
+        return int(signals.get("width") or 0) * int(signals.get("height") or 0)
+    if context.kind != filetypes.KIND_PDF:
+        return 0
+    try:
+        import pymupdf
+    except ImportError:  # pragma: no cover
+        try:
+            import fitz as pymupdf
+        except ImportError:
+            return 0
+    wanted = {int(page) for page in signals.get("drawing_pages") or []}
+    scale = float(settings.OCR_DPI) / 72.0
+    largest = 0
+    try:
+        document = pymupdf.open(stream=context.data, filetype="pdf")
+        try:
+            for index, page in enumerate(document, start=1):
+                if wanted and index not in wanted:
+                    continue
+                rect = page.rect
+                largest = max(largest, int(abs(rect.width) * scale) * int(abs(rect.height) * scale))
+        finally:
+            document.close()
+    except Exception as exc:  # noqa: BLE001 — размер не узнан: потолок не действует
+        logger.debug("Размер листов %s не определён: %s", context.uri, exc)
+        return 0
+    return largest
+
+
+def fast_pass_skips_ocr(context: DocumentContext) -> int:
+    """
+    Быстрый проход: лист растрового чертежа крупнее
+    FAST_PASS_DRAWING_OCR_MAX_PIXELS Tesseract не читает (карточка штампа
+    остаётся). Возвращает пиксели листа, если потолок превышен, иначе 0.
+    """
+    cap = int(settings.FAST_PASS_DRAWING_OCR_MAX_PIXELS or 0)
+    if cap <= 0:
+        return 0
+    pixels = fast_pass_sheet_pixels(context)
+    return pixels if pixels > cap else 0
 
 
 def unread_frame_sheet(context: DocumentContext, result: ParseResult) -> bool:

@@ -235,6 +235,7 @@ class DrawingProcessor:
     # документа. `phase1_deferred` — итог для задачи: часть чтения моделью
     # отложена до второй фазы (листы прочитаны штампом, вырезки не читались).
     _phase1: bool = False
+    _fast_pass: bool = False
     phase1_deferred: bool = False
 
     def __init__(
@@ -1120,6 +1121,8 @@ class DrawingProcessor:
         вырезки MinerU и остальные проходы модели ждут второй фазы.
         """
         self._phase1 = bool(settings.DRAWING_TWO_PHASE and phase == "partial")
+        # Быстрый проход (LADDER_FAST_PASS) — частный случай первой фазы.
+        self._fast_pass = bool(self._phase1 and settings.LADDER_FAST_PASS)
         self.phase1_deferred = False
         # Рамки полей листов для дочитывания после сведения D3 (оба флага):
         # по (image_ref, страница) — так их находит фрагмент листа. Живут
@@ -1148,6 +1151,7 @@ class DrawingProcessor:
             self._whole_images = set()
             self._what_drawn_sheets = None
             self._phase1 = False
+            self._fast_pass = False
             self._drop_source_cache()
 
     def _enrich_fragments(
@@ -1642,7 +1646,13 @@ class DrawingProcessor:
         layout = drawing_vision.analyse(image) if self.vision_enabled else drawing_vision.plain(image)
         if process_rule:
             region = layout.title_block
-            if region is None and (settings.DRAWING_STAMP_FALLBACK or settings.DRAWING_NATIVE_TILES):
+            # Быстрый проход (LADDER_FAST_PASS): разметки MinerU нет, область
+            # штампа — от геометрии листа, а без неё — запасное место по ГОСТ
+            # всегда: иначе лист остался бы без карточки штампа до полного
+            # чтения. Вторая фаза может прочитать другую вырезку (промах кэша
+            # модели, ~1 с на лист) — цена быстрого прохода.
+            if region is None and (settings.DRAWING_STAMP_FALLBACK or settings.DRAWING_NATIVE_TILES
+                                   or self._fast_pass):
                 region = self._fallback_title_region(layout, image)
         else:
             region = layout.title_block or drawing_vision.fallback_title_block(layout)
@@ -1710,7 +1720,9 @@ class DrawingProcessor:
                                source_uri, page, left)
                 break
             self.phase1_deferred = True
-            transcribe = (settings.DRAWING_PHASE1_TRANSCRIBE
+            # Быстрый проход читает моделью только штамп: «весь текст листа»
+            # ждёт полного чтения вместе с остальными проходами.
+            transcribe = (settings.DRAWING_PHASE1_TRANSCRIBE and not self._fast_pass
                           and ladder_chars.get(int(page), 0) < settings.DRAWING_PHASE1_TRANSCRIBE_MIN_CHARS)
             try:
                 # Те же часы и контекст вызовов, что у листа в `process`.

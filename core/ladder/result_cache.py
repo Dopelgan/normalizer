@@ -181,6 +181,10 @@ NOT_IN_KEY: Tuple[str, ...] = (
     # Первая фаза чертежей: в ключ идёт не флаг, а пометка `phase1_ocr` и
     # только у разбора первой фазы с пропуском распознавания (`cache_key`).
     "DRAWING_TWO_PHASE",
+    # Быстрый проход: в ключ идёт пометка `fast_pass` с потолком пикселей и
+    # только у разбора быстрого прохода (`cache_key`) — полный запрос того же
+    # файла никогда не получает быстрый результат, а без флага ключ прежний.
+    "LADDER_FAST_PASS", "FAST_PASS_DRAWING_OCR_MAX_PIXELS",
 )
 
 _ROOT_MODULE = "core.ladder.router"
@@ -307,6 +311,11 @@ def cache_key(file_sha256: str, file_type: str, metadata: Optional[Dict[str, Any
         # фаза не берёт лестницу первой. Без пропуска OCR результаты
         # одинаковы, ключ общий — вторая фаза берёт его из кэша намеренно.
         material["phase1_ocr"] = True
+    if drawing_route.fast_pass(metadata):
+        # Быстрый проход (LADDER_FAST_PASS): лестница до уровня 4 — другой
+        # результат, чем у полного чтения тех же байтов. Ключи раздельные:
+        # запрос `full` не получает быстрый результат из кэша.
+        material["fast_pass"] = {"ocr_max_pixels": int(settings.FAST_PASS_DRAWING_OCR_MAX_PIXELS or 0)}
     blob = json.dumps(material, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 

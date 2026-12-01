@@ -146,6 +146,14 @@ class Attempt:
         return payload
 
 
+def _fast_pass_report(cut: List[int], pixels: int) -> Dict[str, Any]:
+    """Отчёт быстрого прохода в `ladder`: срезанные уровни и пропуск Tesseract."""
+    report: Dict[str, Any] = {"cut_levels": list(cut)}
+    if pixels:
+        report["ocr_skipped_pixels"] = int(pixels)
+    return report
+
+
 def _record_level_time(level: int, started: float, http_before: float, prefetched=None) -> None:
     """
     Время уровней 4 и 5 в тайминги документа. Уровень 5 делится на запрос
@@ -226,6 +234,39 @@ class LadderRouter:
             for strategy in self.strategies
         )
         classification = context.classification
+        # Быстрый проход (LADDER_FAST_PASS): только уровни до 4 — текстовый
+        # слой и Tesseract; MinerU, восстановление и модель ждут полного
+        # чтения. Режется до пропуска распознавания чертежа: без уровня 5
+        # тот не действует, и Tesseract остаётся. Срезанное пишется в отчёт
+        # лестницы — по нему задача помечает документ `partial`. Документ,
+        # которому выше 4 ничего не положено (офис, текст), не режется и не
+        # помечается: его разбор и так окончательный.
+        fast_cut: List[int] = []
+        fast_ocr_pixels = 0
+        if drawing_route.fast_pass(getattr(context, "metadata", None)):
+            low = [s for s in applicable if s.level <= drawing_route.FAST_PASS_MAX_LEVEL]
+            # Уровень, которому не досталось места из-за лежащего MinerU,
+            # всё равно отложен: полное чтение его догонит.
+            fast_cut = sorted({
+                s.level for s in self.strategies
+                if s.level > drawing_route.FAST_PASS_MAX_LEVEL
+                and (s in applicable
+                     or (getattr(s, "skipped_as_unavailable", None) is not None
+                         and s.skipped_as_unavailable(context)))
+            })
+            if fast_cut and low:
+                applicable = low
+                # MinerU здесь не нужен по замыслу, а не из-за отказа.
+                layout_unavailable = False
+                fast_ocr_pixels = drawing_route.fast_pass_skips_ocr(context)
+                if fast_ocr_pixels:
+                    applicable = [s for s in applicable if s.level != 4]
+                logger.info("Быстрый проход %s: уровни %s отложены%s", context.uri, fast_cut,
+                            f", Tesseract пропущен (лист {fast_ocr_pixels} пикс.)" if fast_ocr_pixels else "")
+                if not applicable:
+                    return self._fast_pass_unread(context, fast_cut, fast_ocr_pixels)
+            else:
+                fast_cut = []
         if drawing_route.skip_ocr_levels(context, [s.level for s in applicable]):
             # Растровый чертёж прочитает целиком чертёжная ветка
             # (LADDER_SKIP_OCR_ON_RASTER_DRAWING): Tesseract и второй проход
@@ -518,6 +559,8 @@ class LadderRouter:
             "fallback_won": fallback_won,
             "degraded": list(best.degraded),
         }
+        if fast_cut:
+            best.ladder["fast_pass"] = _fast_pass_report(fast_cut, fast_ocr_pixels)
         if reserve is not None:
             best.ladder["drawing_deferred"] = {
                 "reserve_strategy": reserve.parser_name,
@@ -528,6 +571,35 @@ class LadderRouter:
             best_strategy.level, best_strategy.name, best_score.value, len(attempts),
         )
         return best
+
+    def _fast_pass_unread(self, context: DocumentContext, cut: List[int], pixels: int) -> ParseResult:
+        """
+        Быстрый проход, лист крупнее FAST_PASS_DRAWING_OCR_MAX_PIXELS и других
+        уровней до 4 нет: разбор без текста. Страницы названы непрочитанными
+        (`unread_text_pages`, пометка TEXT_NOT_READ — прежнее имя), документ
+        ищется по карточке штампа до полного чтения.
+        """
+        total = context.source_page_count or 1
+        result = ParseResult(
+            blocks=[],
+            is_fallback=True,
+            parser_name=PlainOcrStrategy.name,
+            source_kind="image" if context.kind == filetypes.KIND_IMAGE else "scanned_pdf",
+            page_count=total,
+            source_page_count=total,
+            unread_text_pages=list(range(1, total + 1)),
+        )
+        result.ladder = {
+            "chosen_level": PlainOcrStrategy.level,
+            "chosen_strategy": PlainOcrStrategy.name,
+            "threshold": self.threshold,
+            "classification": context.classification.as_dict(),
+            "attempts": [],
+            "fallback_won": False,
+            "degraded": [],
+            "fast_pass": _fast_pass_report(cut, pixels),
+        }
+        return result
 
     @staticmethod
     def _keeps_content(chars: int, fallback_chars: int) -> bool:

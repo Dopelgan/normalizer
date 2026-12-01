@@ -739,7 +739,13 @@ def process_document(
                 fragments, parse_result, metadata, normalizer, **({"phase1": True} if phase1 else {})
             )
             flags_by_id.update(restored_flags)
-        drawing_reading = "partial" if phase1 else ("full" if drawing_phase == "full" else None)
+        # Быстрый проход (LADDER_FAST_PASS): лестница срезала уровни выше 4 —
+        # документ, а не только лист-чертёж, ждёт полного чтения. Поле
+        # `drawing_reading` здесь — общая фаза чтения: RAG ставит по нему
+        # очередь полного чтения и замену. Офис (без уровней выше 4) не
+        # режется и не помечается.
+        fast_cut = bool(phase1_requested and ((parse_result.ladder or {}).get("fast_pass") or {}).get("cut_levels"))
+        drawing_reading = "partial" if (phase1 or fast_cut) else ("full" if drawing_phase == "full" else None)
         if deferred_state is not None and deferred_state["starved"]:
             # Часть вызовов второй фазы не дождалась места до срока: чтение
             # не полное, RAG попросит его следующей ночью.

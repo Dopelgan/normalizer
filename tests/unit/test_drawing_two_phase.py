@@ -306,6 +306,59 @@ def test_phase1_no_stamp_is_not_unrecognized(temp_storage, monkeypatch):
     assert not fragments[0].warnings and not fragments[0].review_required
 
 
+# --- быстрый проход (LADDER_FAST_PASS, карточка N2) --------------------------
+
+FAST_FLAGS = {**FULL_FLAGS, "DRAWING_TWO_PHASE": True, "LADDER_FAST_PASS": True,
+              "DRAWING_PHASE1_TRANSCRIBE": True, "DRAWING_PHASE1_TRANSCRIBE_MIN_CHARS": 10_000}
+
+
+def test_fast_pass_reads_only_stamp(temp_storage, monkeypatch):
+    # Журнал вызовов модели: только проходы штампа, даже когда «весь текст
+    # листа» первой фазы включён и текста лестницы мало.
+    document, qwen, processor = _run(temp_storage, monkeypatch, FAST_FLAGS, with_crop=True, phase="partial")
+    assert [call for call, _ in qwen.calls] == ["read_title_block_fields", "read_side_column"]
+    assert processor.phase1_deferred is True
+    stamp = next(f for f in document["fragments"] if f["fragment_id"] == "doc-stamp-001")
+    assert stamp["content"]["structured_payload"]["stamp_only"] is True
+    assert stamp["warnings"] == ["DRAWING_COMPLETENESS_UNKNOWN"]
+
+
+def test_fast_pass_stamp_without_layout_falls_back_to_gost(temp_storage, monkeypatch):
+    # Геометрия штампа не найдена и запасное место выключено: первая фаза
+    # штамп не читает, быстрый проход берёт место по ГОСТ — карточка есть.
+    flags = {**FULL_FLAGS, "DRAWING_TWO_PHASE": True, "DRAWING_VISION_ENABLED": False,
+             "DRAWING_STAMP_FALLBACK": False}
+    document, qwen, _ = _run(temp_storage, monkeypatch, flags, phase="partial")
+    assert not any(f["fragment_id"] == "doc-stamp-001" for f in document["fragments"])
+    document, qwen, _ = _run(temp_storage, monkeypatch, {**flags, "LADDER_FAST_PASS": True}, phase="partial")
+    assert any(f["fragment_id"] == "doc-stamp-001" for f in document["fragments"])
+    assert {call for call, _ in qwen.calls} <= {"read_title_block_fields", "read_side_column"}
+
+
+def test_fast_pass_sheet_over_cap_keeps_stamp_card(temp_storage, monkeypatch):
+    # Лист выше потолка: лестница не дала текста (Tesseract не звали), а
+    # карточка штампа всё равно есть.
+    from core.drawing_processor import DrawingProcessor
+
+    for name, value in {**FAST_FLAGS, "FAST_PASS_DRAWING_OCR_MAX_PIXELS": 1}.items():
+        monkeypatch.setattr(settings, name, value)
+    qwen = RecordingQwen()
+    processor = DrawingProcessor(_storage(temp_storage), qwen=qwen)
+    fragments = processor.enrich_fragments([], dict(META), phase="partial")
+    assert [f.fragment_id for f in fragments] == ["doc-stamp-001"]
+    assert fragments[0].type == "drawing"
+    assert [call for call, _ in qwen.calls] == ["read_title_block_fields", "read_side_column"]
+
+
+def test_fast_pass_flag_without_two_phase_matches_golden(temp_storage, monkeypatch):
+    # LADDER_FAST_PASS без DRAWING_TWO_PHASE не действует: тот же снимок.
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))["full_crop"]
+    document, qwen, _ = _run(temp_storage, monkeypatch, {**FULL_FLAGS, "LADDER_FAST_PASS": True},
+                             with_crop=True, phase="partial")
+    assert document == golden["document"]
+    assert [call for call, _ in qwen.calls] == golden["calls"]
+
+
 # --- сверка первой фазы (drawing_route.settle) ------------------------------
 
 class _Normalizer:

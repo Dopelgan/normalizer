@@ -1499,6 +1499,23 @@ deskewed_page`), та же система, что у `bbox` поля, поэто
 Код: `core/models/contract.py`, `core/models/api.py`, `core/drawing_processor.py`,
 `core/ladder/drawing_route.py`, `ingest/tasks.py`, `ingest/api.py`. Откат — флаг выключен.
 
+### Быстрый проход загрузки (`LADDER_FAST_PASS`, 01.12.2026)
+Без флага (и без `DRAWING_TWO_PHASE`) ничего не меняется. С флагом смысл поля
+`drawing_reading` расширяется: это общая фаза чтения документа, а не только листов-чертежей.
+- `"partial"` теперь ставится и документу без чертежей, если фоновый запрос первой фазы
+  разобран быстрым проходом: лестница срезала уровни выше 4 (MinerU, восстановление,
+  модель) — скан прочитан Tesseract, векторный PDF — текстовым слоем. Срезанные уровни —
+  в отчёте лестницы `ladder.fast_pass.cut_levels`. RAG ставит такой документ в очередь
+  полного чтения и заменяет его ответом на `drawing_reading: "full"` — без нового кода в RAG.
+- Документ без уровней выше 4 (DOCX, XLSX, текст, CAD) не помечается: его разбор окончательный.
+- Новых имён предупреждений нет. Лист растрового чертежа выше
+  `FAST_PASS_DRAWING_OCR_MAX_PIXELS` приходит без текста лестницы, со страницами в
+  `unread_text_pages` (прежние `TEXT_NOT_READ`, `PAGE_COVERAGE_UNKNOWN`) и с карточкой штампа.
+- Запрос `"full"` идёт всей лестницей; кэш лестницы быстрому и полному разбору одних
+  байтов отдаёт разные записи.
+Код: `core/ladder/router.py`, `core/ladder/drawing_route.py`, `core/ladder/result_cache.py`,
+`core/drawing_processor.py`, `ingest/tasks.py`. Откат — флаг выключен.
+
 ## 9. Удаление документа и токен (25.11.2026)
 
 ### `DELETE /internal/v1/documents/{s3_fileid}`
