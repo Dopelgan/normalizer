@@ -65,6 +65,7 @@ GOST = "gost"                # номер стандарта
 GRADE = "grade"              # квалитет в записи неуказанных отклонений
 DESIGNATION = "designation"  # точка обозначения ЕСКД, код схемы
 WELD_WIRE = "weld_wire"      # марка сварочной проволоки по ГОСТ 2246-70
+CLIMATE = "climate"          # климатическое исполнение в хвосте марки изделия
 
 # ===========================================================================
 # Сравнение написаний
@@ -139,6 +140,48 @@ MARGIN = 1.0
 # Термин: не короче и с разницей длины не больше.
 _TERM_MIN_CHARS = 5
 _TERM_LENGTH_SLACK = 1
+
+
+# Буквы, которыми различаются формы одного слова («опора»/«опоры», «устройство»/«устройства»):
+# замена одной такой буквы другой — не описка распознавания, её правка по знакам не трогает.
+_INFLECTION = frozenset("аеиоуыэюяйь")
+# Сколько знаков может быть прочитано не так: один, в длинном слове — два.
+_GLYPH_LONG_WORD = 10
+
+
+def glyph_slip(read: str, known: str) -> bool:
+    """
+    Прочтение отличается от записи только знаками, которые модель путает на листе.
+
+    Та же длина, все расхождения — пары из `_CONFUSED`, ни одно не меняет гласную на гласную
+    и не трогает цифру. «Одойма» — описка «Обойма» (б/д); «Плита» и «Плата», «Опоры» и
+    «Опора» — разные слова и формы, описками не считаются.
+    """
+    a, b = fold(read), fold(known)
+    if len(a) != len(b) or a == b:
+        return False
+    differing = [(x, y) for x, y in zip(a, b) if x != y]
+    if len(differing) > (2 if len(b) >= _GLYPH_LONG_WORD else 1):
+        return False
+    return all(frozenset(pair) in _PAIRS and not pair[0].isdigit() and not pair[1].isdigit()
+               and not (pair[0] in _INFLECTION and pair[1] in _INFLECTION)
+               for pair in differing)
+
+
+def nearest_glyph(read: str, entries: Sequence[str]) -> Tuple[Optional[str], str]:
+    """Как `nearest`, но запись подходит, только если прочтение — её описка по знакам (`glyph_slip`)."""
+    folded = fold(read)
+    found: List[str] = []
+    for entry in entries:
+        if fold(entry) == folded:
+            return entry, "exact"
+        if glyph_slip(read, entry):
+            found.append(entry)
+    if not found:
+        return None, "none"
+    if len({fold(entry) for entry in found}) > 1:
+        return None, "ambiguous"
+    return found[0], "snapped"
 
 
 def limit(known: str, ratio: float) -> float:
@@ -277,7 +320,12 @@ class Lexicon:
     """Списки, по которым идёт правка. Пустой список — его правки нет."""
 
     def __init__(self, signers: Iterable[str] = (), terms: Iterable[str] = (),
-                 gost: Iterable[str] = ()) -> None:
+                 gost: Iterable[str] = (), terms_glyph_only: bool = False,
+                 climate_codes: bool = False) -> None:
+        # Термины правятся только по описке знаков (DRAWING_LEXICON_TERMS_GLYPH_ONLY).
+        self.terms_glyph_only = terms_glyph_only
+        # Климатическое исполнение в хвосте марки (DRAWING_LEXICON_CLIMATE_CODES).
+        self.climate_codes = climate_codes
         names = [surname(line) for line in signers]
         self.signers: Tuple[str, ...] = tuple(dict.fromkeys(n for n in names if n))
         self.terms: Tuple[str, ...] = tuple(dict.fromkeys(
@@ -342,8 +390,15 @@ _WORD = re.compile(
     r"(?![0-9A-Za-zА-Яа-яЁё])")
 
 
-def fix_terms(value: str, terms: Sequence[str]) -> Tuple[str, List[Dict[str, str]]]:
-    """Слова и марки значения -> ближайший термин из списка (см. `nearest`)."""
+def fix_terms(value: str, terms: Sequence[str],
+              glyph_only: bool = False) -> Tuple[str, List[Dict[str, str]]]:
+    """
+    Слова и марки значения -> ближайший термин из списка (см. `nearest`).
+
+    `glyph_only` — список собран по корпусу (`tools/build_signer_lexicon.py --kind terms
+    --glyph-only`) и неполон: слово ставится к термину, только если оно — его описка по
+    знакам (`nearest_glyph`). Иначе редкое настоящее слово ушло бы к частому соседу.
+    """
     if not terms:
         return value, []
     notes: List[Dict[str, str]] = []
@@ -352,7 +407,10 @@ def fix_terms(value: str, terms: Sequence[str]) -> Tuple[str, List[Dict[str, str
         word = match.group(0)
         if len(fold(word)) < _TERM_MIN_CHARS or not _CYRILLIC.search(word):
             return word
-        found, outcome = nearest(word, terms, TERM_RATIO, _TERM_LENGTH_SLACK)
+        if glyph_only:
+            found, outcome = nearest_glyph(word, terms)
+        else:
+            found, outcome = nearest(word, terms, TERM_RATIO, _TERM_LENGTH_SLACK)
         if found is None or outcome != "snapped":
             return word
         replacement = _case_like(found, word) if not any(c.isdigit() for c in found) else found
@@ -576,6 +634,34 @@ def _weld_wire_enabled() -> bool:
 
 
 # ===========================================================================
+# Климатическое исполнение
+# ===========================================================================
+
+# Хвост марки изделия «…-УХЛ3» (ГОСТ 15150: исполнение УХЛ, категория 1–5). На чертёжном
+# шрифте «Л» читается как «/1», а «У» — как «4» или «Ч»: «BM63-3C10-4Х/13», «…-24П-УХ/13/35»
+# (сверка листов 30.11.2026). Правится только эта форма: после дефиса, с косой чертой и
+# единицей на месте «Л», категория 1–5. Марка стали «4Х13» пишется без черты и не задевается;
+# потерянная категория («УХЛ/35») не восстанавливается — её на листе надо читать.
+# Перед дефисом — знак марки (цифра или прописная буква: «…3C10-», «…24П-»), а не слово
+# («Лист-4Х/12» — дробь листа); после категории — не буква и не цифра, в том числе не
+# десятичная («…/13,5»), но точка или запятая конца фразы допустимы.
+_CLIMATE = re.compile(r"(?<=[0-9A-ZА-ЯЁ][-–])[У4Ч]Х\s?/\s?1(?P<category>[1-5])"
+                      r"(?![0-9A-Za-zА-Яа-яЁё]|[.,][0-9])")
+
+
+def fix_climate(text: str) -> Tuple[str, List[Dict[str, str]]]:
+    """«…-4Х/13» -> «…-УХЛ3»; что правлено — в записях `climate`."""
+    notes: List[Dict[str, str]] = []
+
+    def repair(match: "re.Match[str]") -> str:
+        after = "УХЛ" + match.group("category")
+        notes.append({"kind": CLIMATE, "before": match.group(0), "after": after})
+        return after
+
+    return _CLIMATE.sub(repair, text), notes
+
+
+# ===========================================================================
 # Списки из файлов и ключ кэша
 # ===========================================================================
 
@@ -589,15 +675,19 @@ def _read_list(path: str) -> Tuple[str, ...]:
     return known_names(path)
 
 
-def load(signers_path: str = "", terms_path: str = "", gost_path: str = "") -> Lexicon:
-    return Lexicon(_read_list(signers_path), _read_list(terms_path), _read_list(gost_path))
+def load(signers_path: str = "", terms_path: str = "", gost_path: str = "",
+         terms_glyph_only: bool = False, climate_codes: bool = False) -> Lexicon:
+    return Lexicon(_read_list(signers_path), _read_list(terms_path), _read_list(gost_path),
+                   terms_glyph_only=terms_glyph_only, climate_codes=climate_codes)
 
 
 def from_settings() -> Lexicon:
     from core.config import settings
 
     return load(settings.DRAWING_LEXICON_SIGNERS_PATH, settings.DRAWING_LEXICON_TERMS_PATH,
-                settings.DRAWING_LEXICON_GOST_PATH)
+                settings.DRAWING_LEXICON_GOST_PATH,
+                terms_glyph_only=settings.DRAWING_LEXICON_TERMS_GLYPH_ONLY,
+                climate_codes=settings.DRAWING_LEXICON_CLIMATE_CODES)
 
 
 def digest(paths: Sequence[str]) -> str:
@@ -625,8 +715,14 @@ def settings_digest() -> Optional[str]:
 
     if not settings.DRAWING_LEXICON_FIX:
         return None
-    return digest((settings.DRAWING_LEXICON_SIGNERS_PATH, settings.DRAWING_LEXICON_TERMS_PATH,
-                   settings.DRAWING_LEXICON_GOST_PATH))
+    lists = digest((settings.DRAWING_LEXICON_SIGNERS_PATH, settings.DRAWING_LEXICON_TERMS_PATH,
+                    settings.DRAWING_LEXICON_GOST_PATH))
+    # Режимы правки меняют результат при тех же списках; выключенные отпечаток не трогают.
+    modes = [name for name, on in (("terms_glyph_only", settings.DRAWING_LEXICON_TERMS_GLYPH_ONLY),
+                                   ("climate_codes", settings.DRAWING_LEXICON_CLIMATE_CODES)) if on]
+    if not modes:
+        return lists
+    return hashlib.sha256("|".join([lists] + modes).encode("utf-8")).hexdigest()
 
 
 # ===========================================================================
@@ -651,8 +747,11 @@ def _fix_value(value: str, kind: str, handwritten: bool, category: str,
     if _weld_wire_enabled():
         value, found = fix_weld_wire(value)
         notes += found
+    if lexicon.climate_codes:
+        value, found = fix_climate(value)
+        notes += found
     if kind == "other" and category in ("title_block", "material"):
-        value, found = fix_terms(value, lexicon.terms)
+        value, found = fix_terms(value, lexicon.terms, lexicon.terms_glyph_only)
         notes += found
     return value, unverified, notes
 
@@ -876,6 +975,9 @@ def apply_fragment(fragment: Any, lexicon: Lexicon) -> Dict[str, int]:
         if _weld_wire_enabled():
             text, wire = fix_weld_wire(text)
             found += wire
+        if lexicon.climate_codes:
+            text, climate = fix_climate(text)
+            found = found + climate
         for note in found:
             note["where"] = "text"
         notes += found

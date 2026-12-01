@@ -175,7 +175,7 @@ NOT_IN_KEY: Tuple[str, ...] = (
     # содержимого списков и только при включённом флаге (`cache_key`), чтобы
     # с выключенным флагом ключ не менялся вовсе.
     "DRAWING_LEXICON_FIX", "DRAWING_LEXICON_SIGNERS_PATH", "DRAWING_LEXICON_TERMS_PATH",
-    "DRAWING_LEXICON_GOST_PATH",
+    "DRAWING_LEXICON_GOST_PATH", "DRAWING_LEXICON_TERMS_GLYPH_ONLY", "DRAWING_LEXICON_CLIMATE_CODES",
 )
 
 _ROOT_MODULE = "core.ladder.router"
