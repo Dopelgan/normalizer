@@ -230,9 +230,10 @@ class LadderRouter:
             # Растровый чертёж прочитает целиком чертёжная ветка
             # (LADDER_SKIP_OCR_ON_RASTER_DRAWING): Tesseract и второй проход
             # MinerU по нему — только время до первого вызова модели.
-            logger.info("Уровни 4 и 6 пропущены для %s: растровый чертёж читается моделью целиком",
-                        context.uri)
-            applicable = [s for s in applicable if s.level not in drawing_route.OCR_LEVELS]
+            skipped_levels = drawing_route.skipped_ocr_levels(context)
+            logger.info("Уровни %s пропущены для %s: растровый чертёж читается моделью целиком",
+                        " и ".join(str(level) for level in skipped_levels), context.uri)
+            applicable = [s for s in applicable if s.level not in skipped_levels]
         # Полный текстовый слой: уровень 4 не запускается, его роль (мерка
         # сохранности и запас для чертёжной ветки) отдаётся уровню 2 — явно,
         # без пометки `is_fallback` на самом результате. Пропуск решается,

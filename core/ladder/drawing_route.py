@@ -114,11 +114,6 @@ def skip_ocr_levels(context: DocumentContext, levels: List[int]) -> bool:
     """
     if not settings.LADDER_SKIP_OCR_ON_RASTER_DRAWING:
         return False
-    if phase1_keeps_ocr(context.metadata):
-        # Первая фаза (DRAWING_TWO_PHASE): лист моделью целиком не читается,
-        # и искать документ до второй фазы можно только по распознаванию.
-        # Tesseract — процессор, не видеокарта.
-        return False
     if _LAYOUT_LEVEL not in levels:
         return False
     classification = context.classification
@@ -129,6 +124,19 @@ def skip_ocr_levels(context: DocumentContext, levels: List[int]) -> bool:
     if context.kind == filetypes.KIND_PDF:
         return bool(settings.DRAWING_PDF_FULL_READ)
     return False
+
+
+def skipped_ocr_levels(context: DocumentContext) -> Tuple[int, ...]:
+    """
+    Какие уровни пропускает растровый чертёж, когда `skip_ocr_levels` да.
+    Первая фаза (DRAWING_TWO_PHASE): лист моделью целиком не читается, и
+    искать документ до второй фазы можно только по распознаванию — уровень 4
+    (Tesseract, процессор) идёт; уровень 6 (повторный MinerU, видеокарта)
+    пропускается и здесь.
+    """
+    if phase1_keeps_ocr(context.metadata):
+        return (6,)
+    return OCR_LEVELS
 
 
 def phase1_keeps_ocr(metadata) -> bool:
