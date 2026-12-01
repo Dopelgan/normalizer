@@ -1116,13 +1116,14 @@ class DrawingProcessor:
         чертёж. Без второго обработчик молчал на сканах и фотографиях
         чертежей: фрагмента `image` в таком документе нет.
 
-        `phase="partial"` (только с DRAWING_TWO_PHASE) — первая фаза: лист
+        `phase="partial"` или `"fast"` (только с DRAWING_TWO_PHASE) — первая фаза: лист
         читается одним проходом штампа, текст лестницы остаётся в документе,
         вырезки MinerU и остальные проходы модели ждут второй фазы.
         """
-        self._phase1 = bool(settings.DRAWING_TWO_PHASE and phase == "partial")
-        # Быстрый проход (LADDER_FAST_PASS) — частный случай первой фазы.
-        self._fast_pass = bool(self._phase1 and settings.LADDER_FAST_PASS)
+        self._phase1 = bool(settings.DRAWING_TWO_PHASE and phase in ("partial", "fast"))
+        # Быстрый проход (`phase="fast"`, LADDER_FAST_PASS) — частный случай
+        # первой фазы: только штамп, область без разметки MinerU.
+        self._fast_pass = bool(self._phase1 and phase == "fast" and settings.LADDER_FAST_PASS)
         self.phase1_deferred = False
         # Рамки полей листов для дочитывания после сведения D3 (оба флага):
         # по (image_ref, страница) — так их находит фрагмент листа. Живут

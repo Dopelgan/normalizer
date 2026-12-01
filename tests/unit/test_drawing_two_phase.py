@@ -50,9 +50,14 @@ def test_background_request_drawing_reading():
         {"request_id": "r", "s3_fileid": ["b/a.pdf"], "operation": "update", "drawing_reading": "full"}
     )
     assert full.drawing_reading == "full"
+    # "partial" — явный первый приём ревизии (быстрый проход, LADDER_FAST_PASS).
+    first = BackgroundParseRequest.model_validate(
+        {"request_id": "r", "s3_fileid": ["b/a.pdf"], "drawing_reading": "partial"}
+    )
+    assert first.drawing_reading == "partial"
     with pytest.raises(Exception):
         BackgroundParseRequest.model_validate(
-            {"request_id": "r", "s3_fileid": ["b/a.pdf"], "drawing_reading": "partial"}
+            {"request_id": "r", "s3_fileid": ["b/a.pdf"], "drawing_reading": "fast"}
         )
 
 
@@ -315,12 +320,16 @@ FAST_FLAGS = {**FULL_FLAGS, "DRAWING_TWO_PHASE": True, "LADDER_FAST_PASS": True,
 def test_fast_pass_reads_only_stamp(temp_storage, monkeypatch):
     # Журнал вызовов модели: только проходы штампа, даже когда «весь текст
     # листа» первой фазы включён и текста лестницы мало.
-    document, qwen, processor = _run(temp_storage, monkeypatch, FAST_FLAGS, with_crop=True, phase="partial")
+    document, qwen, processor = _run(temp_storage, monkeypatch, FAST_FLAGS, with_crop=True, phase="fast")
     assert [call for call, _ in qwen.calls] == ["read_title_block_fields", "read_side_column"]
     assert processor.phase1_deferred is True
     stamp = next(f for f in document["fragments"] if f["fragment_id"] == "doc-stamp-001")
     assert stamp["content"]["structured_payload"]["stamp_only"] is True
     assert stamp["warnings"] == ["DRAWING_COMPLETENESS_UNKNOWN"]
+    # Флаг включён, но запрос — обычная первая фаза (не первый приём
+    # ревизии): «весь текст листа» читается, как без быстрого прохода.
+    _, qwen, _ = _run(temp_storage, monkeypatch, FAST_FLAGS, phase="partial")
+    assert "transcribe" in [call for call, _ in qwen.calls]
 
 
 def test_fast_pass_stamp_without_layout_falls_back_to_gost(temp_storage, monkeypatch):
@@ -330,7 +339,7 @@ def test_fast_pass_stamp_without_layout_falls_back_to_gost(temp_storage, monkeyp
              "DRAWING_STAMP_FALLBACK": False}
     document, qwen, _ = _run(temp_storage, monkeypatch, flags, phase="partial")
     assert not any(f["fragment_id"] == "doc-stamp-001" for f in document["fragments"])
-    document, qwen, _ = _run(temp_storage, monkeypatch, {**flags, "LADDER_FAST_PASS": True}, phase="partial")
+    document, qwen, _ = _run(temp_storage, monkeypatch, {**flags, "LADDER_FAST_PASS": True}, phase="fast")
     assert any(f["fragment_id"] == "doc-stamp-001" for f in document["fragments"])
     assert {call for call, _ in qwen.calls} <= {"read_title_block_fields", "read_side_column"}
 
@@ -344,7 +353,7 @@ def test_fast_pass_sheet_over_cap_keeps_stamp_card(temp_storage, monkeypatch):
         monkeypatch.setattr(settings, name, value)
     qwen = RecordingQwen()
     processor = DrawingProcessor(_storage(temp_storage), qwen=qwen)
-    fragments = processor.enrich_fragments([], dict(META), phase="partial")
+    fragments = processor.enrich_fragments([], dict(META), phase="fast")
     assert [f.fragment_id for f in fragments] == ["doc-stamp-001"]
     assert fragments[0].type == "drawing"
     assert [call for call, _ in qwen.calls] == ["read_title_block_fields", "read_side_column"]
@@ -354,7 +363,7 @@ def test_fast_pass_flag_without_two_phase_matches_golden(temp_storage, monkeypat
     # LADDER_FAST_PASS без DRAWING_TWO_PHASE не действует: тот же снимок.
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))["full_crop"]
     document, qwen, _ = _run(temp_storage, monkeypatch, {**FULL_FLAGS, "LADDER_FAST_PASS": True},
-                             with_crop=True, phase="partial")
+                             with_crop=True, phase="fast")
     assert document == golden["document"]
     assert [call for call, _ in qwen.calls] == golden["calls"]
 

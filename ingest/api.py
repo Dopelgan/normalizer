@@ -106,8 +106,25 @@ def drawing_phase(request: BackgroundParseRequest) -> str:
     if request.drawing_reading == "full":
         return "full"
     if settings.DRAWING_TWO_PHASE and request.event_id:
+        # Быстрый проход — только по явному `drawing_reading="partial"`: его
+        # RAG ставит лишь первому приёму новой ревизии актива. Переобработка,
+        # update Backend той же ревизии и повтор модератором приходят без
+        # поля и быстрым проходом не бывают — по самому запросу их не отличить.
+        if request.drawing_reading == "partial" and fast_pass_enabled():
+            return FAST_PHASE
         return "partial"
     return ""
+
+
+
+# Фаза задачи «быстрый проход» — та же строка, что
+# `core.ladder.drawing_route.FAST_PHASE` (лестница здесь не импортируется).
+FAST_PHASE = "fast"
+
+
+def fast_pass_enabled() -> bool:
+    """LADDER_FAST_PASS действует только вместе с DRAWING_TWO_PHASE."""
+    return bool(settings.LADDER_FAST_PASS and settings.DRAWING_TWO_PHASE)
 
 
 def background_queue(phase: str) -> str:
@@ -297,7 +314,7 @@ async def parse_background(request: BackgroundParseRequest):
     existing = await asyncio.to_thread(
         _existing_request, request.request_id, operations,
         event_id=request.event_id,
-        **({"drawing_reading": request.drawing_reading} if request.drawing_reading else {}),
+        **({"drawing_reading": "full"} if request.drawing_reading == "full" else {}),
     )
     # Повтор готового запроса — тот же 202 без нового разбора. Статус в
     # подтверждении остаётся "queued": клиент RAG принимает в нём только
@@ -307,7 +324,7 @@ async def parse_background(request: BackgroundParseRequest):
             init_request_state,
             request.request_id, [item.s3_fileid for item in items], common,
             operations=operations, event_id=request.event_id,
-            **({"drawing_reading": request.drawing_reading} if request.drawing_reading else {}),
+            **({"drawing_reading": "full"} if request.drawing_reading == "full" else {}),
         )
         phase = drawing_phase(request)
         await asyncio.to_thread(

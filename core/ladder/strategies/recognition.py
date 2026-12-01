@@ -51,9 +51,21 @@ class PlainOcrStrategy(Strategy):
         return context.kind in (filetypes.KIND_IMAGE, filetypes.KIND_PDF)
 
     def run(self, context: DocumentContext) -> ParseResult:
-        blocks = self.provider.parse_all_pages(context.uri, context.file_type)
-        if not blocks:
+        skip = set(getattr(context, "ocr_skip_pages", None) or ())
+        if skip:
+            # Быстрый проход: крупные листы ждут полного чтения, их место
+            # до него — карточка штампа (задача дочитает лист без штампа).
+            blocks = self.provider.parse_all_pages(context.uri, context.file_type, skip_pages=skip)
+        else:
+            blocks = self.provider.parse_all_pages(context.uri, context.file_type)
+        if not blocks and not skip:
             raise ValueError("Распознавание не дало текста")
+        if not blocks:
+            return self.build_result(
+                [], source_kind="image" if context.kind == filetypes.KIND_IMAGE else "scanned_pdf",
+                page_count=context.source_page_count or len(skip), is_fallback=True,
+                failed_pages=list(getattr(self.provider, "failed_pages", []) or []),
+            )
         return self.build_result(
             blocks,
             source_kind="image" if context.kind == filetypes.KIND_IMAGE else "scanned_pdf",

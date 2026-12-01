@@ -1500,26 +1500,33 @@ deskewed_page`), та же система, что у `bbox` поля, поэто
 `core/ladder/drawing_route.py`, `ingest/tasks.py`, `ingest/api.py`. Откат — флаг выключен.
 
 ### Быстрый проход загрузки (`LADDER_FAST_PASS`, 01.12.2026)
-Без флага (и без `DRAWING_TWO_PHASE`) ничего не меняется. С флагом смысл поля
-`drawing_reading` расширяется: это общая фаза чтения документа, а не только листов-чертежей.
-- `"partial"` теперь ставится и документу без чертежей, если фоновый запрос первой фазы
-  разобран быстрым проходом: лестница срезала уровни выше 4 (MinerU, восстановление,
-  модель) — скан прочитан Tesseract, векторный PDF — текстовым слоем. Срезанные уровни —
-  в отчёте лестницы `ladder.fast_pass.cut_levels`. RAG ставит такой документ в очередь
-  полного чтения и заменяет его ответом на `drawing_reading: "full"` — без нового кода в RAG.
+Без флага (и без `DRAWING_TWO_PHASE`) ничего не меняется. С флагом:
+- Запрос `POST /internal/v1/parse/background` принимает `drawing_reading: "partial"` —
+  первый приём новой ревизии актива. Только такой запрос (с `event_id`) идёт быстрым
+  проходом. Переобработка, `update` Backend той же ревизии и повтор модератором приходят
+  без поля и идут всей лестницей (обычная первая фаза чертежей, как раньше). Явный
+  `"partial"` в состоянии запроса не хранится и в ответе на уровне запроса не появляется.
+  RAG должен ставить поле при первой отправке события `asset.created` / `asset.updated` с
+  новой ревизией (`reprocess_attempts = 0`, не `drawfull:`-событие) — в RAG этого ещё нет.
+- Смысл поля документа `drawing_reading` расширяется: это общая фаза чтения документа.
+  `"partial"` ставится и документу без чертежей, если лестница срезала уровни выше 4
+  (MinerU, восстановление, модель): скан прочитан Tesseract, векторный PDF — текстовым
+  слоем. Срезанные уровни — `ladder.fast_pass.cut_levels`. RAG ставит такой документ в
+  очередь полного чтения и заменяет ответом на `drawing_reading: "full"` — нужны флаги RAG
+  `ingestion.drawing_full_read_backlog` и `ingestion.drawing_full_read_replace`.
 - Документ без уровней выше 4 (DOCX, XLSX, текст, CAD) не помечается: его разбор окончательный.
-- Новых имён предупреждений нет. Лист растрового чертежа выше
-  `FAST_PASS_DRAWING_OCR_MAX_PIXELS` приходит без текста лестницы, с карточкой штампа и
-  страницами в `confirmed_blank_pages` — без `TEXT_NOT_READ` и `PAGE_COVERAGE_UNKNOWN`:
-  RAG (`parser/completeness.py`) счёл бы такой документ неполным (ручная проверка или
-  `parse_incomplete` без очереди полного чтения). Причина — `ladder.fast_pass.ocr_skipped_pixels`.
-- Фаза по умолчанию: любой фоновый запрос RAG с событием и без `drawing_reading`
-  (`ingest/api.py::drawing_phase`) — первая фаза для любого типа файла, не только чертежа;
-  полная лестница — только у явного `drawing_reading: "full"`.
+- Новых имён предупреждений нет. Листы-чертежи выше `FAST_PASS_DRAWING_OCR_MAX_PIXELS`
+  Tesseract не читает — постранично, остальные страницы файла распознаются
+  (`ladder.fast_pass.ocr_skipped_pages`). Лист с прочитанным штампом учтён в
+  `confirmed_blank_pages` (без `TEXT_NOT_READ` и `PAGE_COVERAGE_UNKNOWN`: RAG
+  `parser/completeness.py` счёл бы документ неполным — ручная проверка или `parse_incomplete`
+  без очереди полного чтения). Лист без штампа дочитывается Tesseract в той же задаче
+  (`ocr_recovered_pages`); не прочитанный и так остаётся неучтённым — документ честно неполный.
 - Запрос `"full"` идёт всей лестницей; кэш лестницы быстрому и полному разбору одних
   байтов отдаёт разные записи.
-Код: `core/ladder/router.py`, `core/ladder/drawing_route.py`, `core/ladder/result_cache.py`,
-`core/drawing_processor.py`, `ingest/tasks.py`. Откат — флаг выключен.
+Код: `core/models/api.py`, `ingest/api.py`, `ingest/tasks.py`, `core/ladder/router.py`,
+`core/ladder/drawing_route.py`, `core/ladder/result_cache.py`, `core/ladder/strategies/recognition.py`,
+`core/providers/tesseract_fallback.py`, `core/drawing_processor.py`. Откат — флаг выключен.
 
 ## 9. Удаление документа и токен (25.11.2026)
 

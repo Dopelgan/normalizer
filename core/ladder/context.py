@@ -95,6 +95,9 @@ class DocumentContext:
         self._classification: Optional[Classification] = None
         self._type_resolved = False
         self.type_mismatch: Optional[str] = None
+        # Страницы, которые уровень 4 не читает: крупные листы быстрого
+        # прохода (FAST_PASS_DRAWING_OCR_MAX_PIXELS). Ставит лестница.
+        self.ocr_skip_pages: set = set()
         if data is not None:
             self._resolve_type()
 

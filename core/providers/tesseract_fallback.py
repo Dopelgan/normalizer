@@ -39,7 +39,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 import pytesseract
 from pdf2image import convert_from_path
@@ -180,7 +180,8 @@ class TesseractFallbackProvider:
         finally:
             cleanup()
 
-    def parse_all_pages(self, uri: str, file_type: Optional[str] = None) -> List[ParsedBlock]:
+    def parse_all_pages(self, uri: str, file_type: Optional[str] = None,
+                        skip_pages: Optional[Set[int]] = None) -> List[ParsedBlock]:
         """
         Распознаёт документ целиком (или всё изображение).
 
@@ -193,7 +194,11 @@ class TesseractFallbackProvider:
         задании в несколько сотен листов это разворачивало в память весь
         документ разом. Усечение видно снаружи — `truncated_at` последнего
         разбора, его читает вызывающий и пишет в degraded.
+
+        `skip_pages` — страницы, которые не распознаются (быстрый проход:
+        крупные листы чертежа, LADDER_FAST_PASS).
         """
+        skip = set(skip_pages or ())
         self.truncated_at = None
         self.failed_pages = []
         local_path, cleanup = self._materialize(uri, file_type=file_type)
@@ -203,12 +208,14 @@ class TesseractFallbackProvider:
 
         try:
             if self._treat_as_image(local_path, file_type):
-                return self._ocr_single_image(local_path, page=1)
+                return [] if 1 in skip else self._ocr_single_image(local_path, page=1)
 
             blocks: List[ParsedBlock] = []
 
             def read(img, page_num):
                 try:
+                    if page_num in skip:
+                        return []
                     return self._blocks_from_image(img, page_num)
                 finally:
                     img.close()

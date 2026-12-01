@@ -47,8 +47,10 @@ class BackgroundParseRequest(BaseModel):
     operation: Operation = "create"
     files: List[IntakeFile] = Field(default_factory=list)
     # "full" — отложенное полное чтение чертежей (вторая фаза, присылает RAG
-    # ночью). Без поля — обычный разбор; старый RAG поле не шлёт.
-    drawing_reading: Optional[Literal["full"]] = None
+    # ночью). "partial" — первый приём новой ревизии актива: с LADDER_FAST_PASS
+    # разрешает быстрый проход (лестница до уровня 4). Без поля — обычный
+    # разбор; старый RAG поле не шлёт.
+    drawing_reading: Optional[Literal["partial", "full"]] = None
 
     @model_validator(mode="after")
     def _check_not_empty(self) -> "BackgroundParseRequest":

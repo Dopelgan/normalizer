@@ -146,7 +146,7 @@ def phase1_keeps_ocr(metadata) -> bool:
     (`metadata["drawing_phase"] == "partial"`). С LADDER_FAST_PASS лестница
     режется до уровня 4 раньше (`fast_pass`, `LadderRouter._parse`): пропуск
     распознавания без уровня 5 не действует, и лист читает только Tesseract
-    (или никто — выше FAST_PASS_DRAWING_OCR_MAX_PIXELS).
+    (выше FAST_PASS_DRAWING_OCR_MAX_PIXELS — после штампа и только без него).
     """
     return bool(settings.DRAWING_TWO_PHASE and settings.LADDER_SKIP_OCR_ON_RASTER_DRAWING
                 and (metadata or {}).get("drawing_phase") == "partial")
@@ -155,16 +155,22 @@ def phase1_keeps_ocr(metadata) -> bool:
 # Уровни быстрого прохода (LADDER_FAST_PASS): текстовый слой, таблицы
 # офиса и Tesseract. MinerU, восстановление и модель — полному чтению.
 FAST_PASS_MAX_LEVEL = 4
+# Фаза задачи «быстрый проход»: первая фаза плюс лестница до уровня 4.
+# Ставится только по явному `drawing_reading="partial"` (`ingest/api.py`);
+# наружу, в поле `drawing_reading`, выходит как "partial".
+FAST_PHASE = "fast"
 
 _fast_pass_warned = False
 
 
 def fast_pass(metadata) -> bool:
     """
-    Разбор быстрого прохода (LADDER_FAST_PASS): только фоновый запрос первой
-    фазы (`metadata["drawing_phase"] == "partial"`, её ставит задача лишь с
-    DRAWING_TWO_PHASE). Флаг без DRAWING_TWO_PHASE не действует — один раз
-    на процесс об этом пишется предупреждение.
+    Разбор быстрого прохода (LADDER_FAST_PASS): задача пометила его
+    (`metadata["fast_pass"]`) только по явному `drawing_reading="partial"`
+    первого приёма ревизии, и только вместе с первой фазой
+    (`drawing_phase="partial"`, DRAWING_TWO_PHASE). Флаг без
+    DRAWING_TWO_PHASE не действует — один раз на процесс об этом пишется
+    предупреждение.
     """
     global _fast_pass_warned
     if not settings.LADDER_FAST_PASS:
@@ -174,60 +180,75 @@ def fast_pass(metadata) -> bool:
             _fast_pass_warned = True
             logger.warning("LADDER_FAST_PASS включён без DRAWING_TWO_PHASE — быстрый проход не действует")
         return False
-    return (metadata or {}).get("drawing_phase") == "partial"
+    metadata = metadata or {}
+    return metadata.get("drawing_phase") == "partial" and metadata.get("fast_pass") is True
 
 
-def fast_pass_sheet_pixels(context: DocumentContext) -> int:
+def _sheet_candidates(context: DocumentContext) -> List[int]:
     """
-    Пиксели самого крупного листа растрового чертежа в разрешении
-    распознавания: картинка — её размер, скан PDF — страница-чертёж при
-    `OCR_DPI`. 0 — документ не растровый чертёж или размер не узнать.
+    Страницы-листы, штамп которых прочитает первая фаза ветки чертежей
+    (тот же выбор, что `DrawingProcessor._sheet_page_list`): листы по
+    страницам (DRAWING_SHEETS_PER_PAGE), иначе чертёжные страницы растрового
+    чертежа. Пусто — штампа не будет, и Tesseract пропускать нельзя.
     """
     classification = context.classification
-    if classification.source != SOURCE_RASTER or classification.genre != GENRE_DRAWING:
-        return 0
+    if classification.source != SOURCE_RASTER:
+        return []
     signals = classification.signals or {}
     if context.kind == filetypes.KIND_IMAGE:
-        return int(signals.get("width") or 0) * int(signals.get("height") or 0)
+        return [1] if classification.genre == GENRE_DRAWING else []
     if context.kind != filetypes.KIND_PDF:
-        return 0
+        return []
+    if settings.DRAWING_SHEETS_PER_PAGE and signals.get("raster_sheet_pages"):
+        return [int(page) for page in signals["raster_sheet_pages"]]
+    if classification.genre != GENRE_DRAWING:
+        return []
+    return [int(page) for page in (signals.get("raster_drawing_pages") or signals.get("drawing_pages") or [])]
+
+
+def fast_pass_over_cap_pages(context: DocumentContext) -> List[int]:
+    """
+    Быстрый проход: страницы-листы крупнее FAST_PASS_DRAWING_OCR_MAX_PIXELS
+    (картинка — свой размер, скан PDF — страница при `OCR_DPI`). Только они
+    не идут в Tesseract — остальные страницы того же файла читаются как
+    обычно. Лист, штамп которого потом не прочитается, задача дочитает
+    распознаванием (`ingest/tasks.py::_fast_pass_skipped_pages`).
+    """
+    cap = int(settings.FAST_PASS_DRAWING_OCR_MAX_PIXELS or 0)
+    if cap <= 0:
+        return []
+    candidates = _sheet_candidates(context)
+    if not candidates:
+        return []
+    if context.kind == filetypes.KIND_IMAGE:
+        signals = context.classification.signals or {}
+        pixels = int(signals.get("width") or 0) * int(signals.get("height") or 0)
+        return [1] if pixels > cap else []
     try:
         import pymupdf
     except ImportError:  # pragma: no cover
         try:
             import fitz as pymupdf
         except ImportError:
-            return 0
-    wanted = {int(page) for page in signals.get("drawing_pages") or []}
+            return []
     scale = float(settings.OCR_DPI) / 72.0
-    largest = 0
+    wanted = set(candidates)
+    over: List[int] = []
     try:
         document = pymupdf.open(stream=context.data, filetype="pdf")
         try:
             for index, page in enumerate(document, start=1):
-                if wanted and index not in wanted:
+                if index not in wanted:
                     continue
                 rect = page.rect
-                largest = max(largest, int(abs(rect.width) * scale) * int(abs(rect.height) * scale))
+                if int(abs(rect.width) * scale) * int(abs(rect.height) * scale) > cap:
+                    over.append(index)
         finally:
             document.close()
     except Exception as exc:  # noqa: BLE001 — размер не узнан: потолок не действует
         logger.debug("Размер листов %s не определён: %s", context.uri, exc)
-        return 0
-    return largest
-
-
-def fast_pass_skips_ocr(context: DocumentContext) -> int:
-    """
-    Быстрый проход: лист растрового чертежа крупнее
-    FAST_PASS_DRAWING_OCR_MAX_PIXELS Tesseract не читает (карточка штампа
-    остаётся). Возвращает пиксели листа, если потолок превышен, иначе 0.
-    """
-    cap = int(settings.FAST_PASS_DRAWING_OCR_MAX_PIXELS or 0)
-    if cap <= 0:
-        return 0
-    pixels = fast_pass_sheet_pixels(context)
-    return pixels if pixels > cap else 0
+        return []
+    return over
 
 
 def unread_frame_sheet(context: DocumentContext, result: ParseResult) -> bool:

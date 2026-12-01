@@ -33,6 +33,7 @@ from core.contract_finalize import finalize_fragments, normalized_content_hash
 from core.db.session import SessionLocal
 from core.drawing_processor import DrawingProcessor
 from core.ladder import drawing_route, result_cache
+from core.ladder.drawing_route import FAST_PHASE
 from core.mappers import document_to_metadata, fragment_to_row, row_to_fragment
 from core.models.contract import (
     DocumentMetadata,
@@ -695,9 +696,14 @@ def process_document(
         # Первая фаза чтения чертежей: лестница не пропускает распознавание
         # растрового чертежа (drawing_route.phase1_keeps_ocr). Пометка — в
         # копии, только для разбора; без фазы — прежний словарь.
+        # Быстрый проход (фаза "fast" — явный `drawing_reading="partial"`
+        # первого приёма ревизии, LADDER_FAST_PASS): та же первая фаза плюс
+        # пометка `fast_pass` — лестница режется до уровня 4.
+        phase1_requested = drawing_phase in ("partial", FAST_PHASE) and settings.DRAWING_TWO_PHASE
+        fast_requested = bool(phase1_requested and drawing_phase == FAST_PHASE and settings.LADDER_FAST_PASS)
         parse_metadata = (
-            {**metadata, "drawing_phase": "partial"}
-            if drawing_phase == "partial" and settings.DRAWING_TWO_PHASE else metadata
+            {**metadata, "drawing_phase": "partial", **({"fast_pass": True} if fast_requested else {})}
+            if phase1_requested else metadata
         )
         with telemetry.measure(
             "parse.document", doc_id=doc_id, file_type=located.file_type
@@ -726,10 +732,16 @@ def process_document(
 
         with telemetry.measure("parse.drawings", doc_id=doc_id):
             processor = DrawingProcessor(storage)
-            phase1_requested = drawing_phase == "partial" and settings.DRAWING_TWO_PHASE
             fragments = processor.enrich_fragments(
-                fragments, metadata, **({"phase": "partial"} if phase1_requested else {})
+                fragments, metadata,
+                **({"phase": FAST_PHASE if fast_requested else "partial"} if phase1_requested else {})
             )
+            # Крупные листы быстрого прохода, которые Tesseract не читал: со
+            # штампом страница учтена, без штампа — дочитывается распознаванием.
+            fragments, recovered_flags = _fast_pass_skipped_pages(
+                parse_result, fragments, metadata, normalizer, storage, located,
+            )
+            flags_by_id.update(recovered_flags)
             # Первая фаза что-то отложила (листы прочитаны штампом, вырезки
             # не читались): документ — "partial", сверки с распознаванием нет.
             phase1 = bool(phase1_requested and getattr(processor, "phase1_deferred", False))
@@ -1116,6 +1128,74 @@ def _hold_for_night(task, request_id, s3_fileid, operation, dialog_id, event_id,
                 s3_fileid, countdown, hold_count + 1)
     mark_handed_off(request_id, s3_fileid)
     return True
+
+
+def _fast_pass_skipped_pages(
+    parse_result: ParseResult, fragments: List[Fragment], metadata: Dict[str, Any],
+    normalizer, storage, located: LocatedFile,
+):
+    """
+    Листы, которые быстрый проход не отдал Tesseract (FAST_PASS_DRAWING_OCR_MAX_PIXELS).
+
+    Лист с прочитанным штампом (фрагмент `drawing` на его странице) учтён:
+    страница идёт в `confirmed_blank_pages`, до полного чтения её содержание —
+    карточка штампа. Лист без штампа (модель не ответила, геометрия выключена)
+    дочитывается распознаванием здесь же: потолок — рычаг скорости, а не
+    повод терять текст. Страница, которую не прочитало и распознавание,
+    остаётся неучтённой — документ честно неполный.
+    """
+    report = (parse_result.ladder or {}).get("fast_pass") or {}
+    skipped = [int(page) for page in report.get("ocr_skipped_pages") or []]
+    if not skipped:
+        return fragments, {}
+    stamped = {
+        int(fragment.position.page) for fragment in fragments
+        if fragment.type == "drawing" and fragment.position is not None
+    }
+    blank = [page for page in skipped if page in stamped]
+    missing = [page for page in skipped if page not in stamped]
+    parse_result.confirmed_blank_pages = sorted(set(parse_result.confirmed_blank_pages) | set(blank))
+    if not missing:
+        return fragments, {}
+    from core.providers.tesseract_fallback import TesseractFallbackProvider
+
+    provider = TesseractFallbackProvider(storage=storage)
+    blocks = []
+    for page in missing:
+        try:
+            # По странице: диапазон рендера не тянет за собой весь PDF.
+            blocks.extend(provider.parse_pages(located.uri, [page], located.file_type))
+        except (SoftTimeLimitExceeded, deadline.Cancelled):
+            raise
+        except Exception as exc:  # noqa: BLE001 — страница остаётся неучтённой
+            logger.error("Быстрый проход: лист %s стр. %d не дочитан: %s", located.uri, page, exc)
+    report["ocr_recovered_pages"] = missing
+    if not blocks:
+        return fragments, {}
+    for block in blocks:
+        block.is_fallback = True
+        block.method = block.method or "tesseract"
+    recovered = ParseResult(
+        blocks=blocks, is_fallback=True, parser_name="plain_ocr",
+        source_kind=parse_result.source_kind, page_count=len({block.page for block in blocks}),
+    )
+    # Страницы дочитанного листа видны покрытию страниц документа.
+    parse_result.blocks = list(parse_result.blocks) + list(blocks)
+    new_fragments, flags = normalizer.normalize_with_flags(recovered, metadata)
+    known = {fragment.fragment_id for fragment in fragments}
+    extra: Dict[str, Dict[str, Any]] = {}
+    for fragment, flag in zip(new_fragments, flags):
+        # Нормализатор нумерует с начала: свой суффикс, иначе номер совпадёт.
+        fragment_id = f"{fragment.fragment_id}-ocr"
+        while fragment_id in known:
+            fragment_id += "x"
+        fragment.fragment_id = fragment_id
+        known.add(fragment_id)
+        fragments.append(fragment)
+        extra[fragment_id] = flag
+    logger.info("Быстрый проход %s: листы %s без штампа дочитаны распознаванием, фрагментов %d",
+                located.uri, missing, len(extra))
+    return fragments, extra
 
 
 def _phase_kwargs(drawing_phase: str) -> Dict[str, Any]:

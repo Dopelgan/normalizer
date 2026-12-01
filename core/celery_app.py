@@ -132,6 +132,28 @@ def _start_metrics(**_kwargs):  # pragma: no cover — сигнал Celery
     from core import telemetry
 
     telemetry.start_metrics_server(settings.METRICS_WORKER_PORT)
+    fast_pass_startup_note()
+
+
+def fast_pass_startup_note() -> str:
+    """
+    Строка в лог при старте воркера с LADDER_FAST_PASS: быстрый разбор
+    помечается `partial`, и полным он станет, только если RAG поставит его в
+    очередь полного чтения и заменит. Без двух флагов RAG документ навсегда
+    остаётся с быстрым разбором. Пусто — флаг выключен.
+    """
+    if not settings.LADDER_FAST_PASS:
+        return ""
+    if not settings.DRAWING_TWO_PHASE:
+        note = "LADDER_FAST_PASS включён без DRAWING_TWO_PHASE — быстрый проход не действует"
+    else:
+        note = ("LADDER_FAST_PASS включён: быстрый разбор (drawing_reading=partial) станет полным, только если "
+                "в RAG включены ingestion.drawing_full_read_backlog и ingestion.drawing_full_read_replace, "
+                "а первый приём ревизии RAG присылает с drawing_reading=\"partial\"; иначе документы "
+                "остаются partial навсегда")
+    logging.getLogger(__name__).warning(note)
+    return note
+
 
 @worker_process_shutdown.connect
 def _close_http_pools(**_kwargs):  # pragma: no cover — сигнал Celery
