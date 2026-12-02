@@ -254,3 +254,51 @@ def test_homoglyphs_and_replacement_chars_score_zero():
 def test_repetition_loops_score_low():
     assert text_confidence("болт " * 30) < 0.5
     assert text_confidence("в соответствии с требованиями " * 12) < 0.5
+
+
+# ------------------------------------- петли — только подряд, не вразбивку
+_HEADER = "ООО Завод Изделие ПМ-12 Руководство по эксплуатации Лист"
+_BODIES = [
+    "Перед пуском проверить уровень масла в редукторе и затяжку анкерных болтов.",
+    "Подключение питания выполняет электрик с допуском третьей группы.",
+    "Двигатель запускать только при закрытом кожухе муфты и исправном заземлении.",
+    "Остановку производить кнопкой на пульте, аварийную — грибком на корпусе.",
+    "Через каждые пятьсот часов заменить фильтр и проверить люфт подшипников.",
+    "Результаты осмотра записать в журнал с подписью ответственного лица.",
+]
+
+
+def test_page_headers_and_similar_rows_are_not_loops():
+    pages = "\n".join(f"{_HEADER} {n}\n{body}" for n, body in enumerate(_BODIES, 1))
+    assert text_confidence(pages) >= 0.75
+    rows = "\n".join(f"Болт М{d}х{l} ГОСТ 7798-70 {q} шт." for d, l, q in (
+        (8, 20, 4), (8, 25, 2), (8, 30, 6), (10, 30, 4), (10, 40, 8),
+        (12, 40, 2), (12, 50, 4), (16, 60, 2)))
+    assert text_confidence(rows) >= 0.75
+    page = "\n".join(_BODIES)
+    assert text_confidence(page + "\n" + page) >= 0.75
+
+
+def test_loop_inside_clean_text_scores_low():
+    text = " ".join(_BODIES[:2]) + " " + "затянуть до упора " * 15
+    assert text_confidence(text) < 0.5
+
+
+def test_loop_detector_handles_long_text_fast():
+    import time
+
+    text = " ".join(_BODIES) * 400
+    started = time.perf_counter()
+    text_confidence(text)
+    assert time.perf_counter() - started < 2.0
+
+
+def test_short_grid_numeric_and_markup_repeats_are_not_loops():
+    # Сетка штампа: три графы, четыре строки подряд.
+    grid = "Изм. Лист Подп. " * 4
+    assert text_confidence(" ".join(_BODIES[:3]) + " " + grid) >= 0.75
+    # Строки таблицы из одних чисел и ячейки разметки, повторённые подряд.
+    numbers = "0,5 1,0 1,5 2,0 " * 8
+    cells = "<td>—</td> <td>—</td> <td>—</td> <td>—</td> " * 8
+    assert text_confidence(" ".join(_BODIES[:3]) + " " + numbers) >= 0.75
+    assert text_confidence(" ".join(_BODIES[:3]) + " " + cells) >= 0.75

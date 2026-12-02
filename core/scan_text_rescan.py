@@ -72,10 +72,16 @@ _BAD_FULL = 0.3
 # списков, маркеры, математика) — законное содержание технического текста.
 _ODD_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Cn"})
 _REPLACEMENT = "\ufffd"
-# Петля повтора: доля повторных триграмм слов сверх этой — порча.
-_REPEAT_TOLERATED = 0.3
-# Меньше триграмм — о повторе судить не по чему.
-_REPEAT_MIN_NGRAMS = 8
+# Петля повтора — одна и та же единица из 1..30 слов подряд, не меньше
+# 6 раз и не меньше 24 слов, и в единице есть слово из одних букв. Повторы
+# вразбивку (колонтитул на каждой странице, похожие строки таблицы, две
+# одинаковые страницы) петлёй не считаются; не считаются и короткие повторы
+# сетки штампа (3 графы × 4 строки), строки чисел и ячейки разметки таблицы
+# — так выходило на настоящем выводе VLM.
+_LOOP_MAX_UNIT = 30
+_LOOP_MIN_REPEATS = 6
+_LOOP_MIN_WORDS = 24
+_PLAIN_WORD = re.compile(r"^[^\W\d_]{2,}$")
 _TOKEN_EDGE = re.compile(r"^\W+|\W+$")
 
 
@@ -148,14 +154,38 @@ def _mixed_token_share(text: str) -> float:
 
 
 def _repeat_share(text: str) -> float:
-    """Петля повтора: доля повторных триграмм слов сверх допустимой."""
+    """
+    Доля слов, покрытых петлями повтора: единица из 1..`_LOOP_MAX_UNIT`
+    слов, повторённая подряд, встык. Единица без слова из одних букв (ряд
+    чисел, ячейки разметки таблицы) петлёй не считается.
+    """
     words = [_TOKEN_EDGE.sub("", w).lower() for w in text.split()]
     words = [w for w in words if w]
-    grams = [tuple(words[i:i + 3]) for i in range(len(words) - 2)]
-    if len(grams) < _REPEAT_MIN_NGRAMS:
-        return 0.0
-    repeated = 1.0 - len(set(grams)) / len(grams)
-    return max(0.0, repeated - _REPEAT_TOLERATED)
+    n = len(words)
+    covered = 0
+    i = 0
+    while i < n:
+        run_end = i
+        for unit in range(1, _LOOP_MAX_UNIT + 1):
+            if i + unit * _LOOP_MIN_REPEATS > n:
+                break
+            # Дешёвая проверка первым словом, затем вся единица.
+            if words[i + unit] != words[i]:
+                continue
+            pattern = words[i:i + unit]
+            repeats = 1
+            while words[i + repeats * unit:i + (repeats + 1) * unit] == pattern:
+                repeats += 1
+            length = repeats * unit
+            if (repeats >= _LOOP_MIN_REPEATS and length >= _LOOP_MIN_WORDS
+                    and any(_PLAIN_WORD.match(w) for w in pattern)):
+                run_end = max(run_end, i + length)
+        if run_end > i:
+            covered += run_end - i
+            i = run_end
+        else:
+            i += 1
+    return covered / n if n else 0.0
 
 
 def text_confidence(text: str) -> float:
