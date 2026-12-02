@@ -53,8 +53,19 @@ def test_garbled_vlm_parse_does_not_clear_threshold():
     assert score.confidence < 0.5
 
 
+CLEAN_PAGE_2 = (
+    "Сварные швы зачистить заподлицо с основным металлом. Контроль швов "
+    "выполнить визуально и ультразвуком в объёме десяти процентов. "
+    "Окраску производить эмалью в два слоя по грунтовке. "
+)
+
+
 def test_clean_vlm_parse_clears_threshold_below_perfect():
-    score = score_result(_result(_blocks(CLEAN, known=False)))
+    blocks = [
+        ParsedBlock(type="text", text=text, page=page, order=page, confidence_known=False)
+        for page, text in ((1, CLEAN), (2, CLEAN_PAGE_2))
+    ]
+    score = score_result(_result(blocks))
     assert score.value >= settings.LADDER_SCORE_THRESHOLD
     assert score.confidence == UNKNOWN_CONFIDENCE_CAP
 
@@ -186,3 +197,60 @@ def test_text_confidence_bounds():
     assert text_confidence("") == 0.5
     assert text_confidence(CLEAN) == UNKNOWN_CONFIDENCE_CAP
     assert text_confidence(GARBLED) < 0.5
+
+
+# ------------------------------------------- ревью 5fffe01: ложные срабатывания
+def test_pipeline_middle_block_without_score_stays_known(monkeypatch):
+    monkeypatch.setattr(settings, "MINERU_BACKEND", "pipeline")
+    page = {"page_idx": 0, "page_size": [600, 800], "para_blocks": [{
+        "type": "text", "bbox": [10, 10, 100, 40],
+        "lines": [{"spans": [{"type": "text", "content": "Абзац без оценки"}]}]}]}
+    provider = MinerUParserProvider.__new__(MinerUParserProvider)
+    blocks, _ = provider._blocks_from_middle_json({"pdf_info": [page]}, {})
+    assert blocks[0].confidence_known and blocks[0].confidence == 1.0
+    vlm, _ = provider._blocks_from_middle_json(
+        {"_backend": "vlm", "pdf_info": [page]}, {})
+    assert not vlm[0].confidence_known
+    piped, _ = provider._blocks_from_middle_json(
+        {"_backend": "pipeline", "pdf_info": [page]}, {}, "vlm-engine")
+    assert piped[0].confidence_known
+
+
+LEGIT = {
+    "gdt": "Допуск позиционный ⌖ 0,05 относительно базы А. Перпендикулярность ⊥ 0,02, "
+           "соосность ◎ 0,03, профиль поверхности ⌓ 0,1, глубина ↧ 12, зенковка ⌴ 8.",
+    "tech": "Резьба М8×1,25; Ra 1,6; ⌀ 20 H7/g6; угол 45°; ±0,1 мм; ≤ 5 кг; "
+            "температура −40…+60 °C; IP67; № 12.",
+    "checkbox": "☐ Проверить затяжку болтов\n☑ Очистить поверхность\n☒ Нанести смазку\n"
+                "✓ Установить крышку\n✔ Подписать акт приёмки",
+    "bullets": "• Подготовить площадку\n◦ Разметить оси\n▪ Установить опалубку\n"
+               "‣ Залить бетон\n– Выдержать 28 суток\n► Принять работы",
+    "latin_brands": "Контроллер Siemens SIMATIC S7-1500 подключается по Ethernet и Modbus "
+                    "TCP к рабочей станции под управлением Windows 10.",
+    "spec": "Болт М8х20 ГОСТ 7798-70 4 шт.\nБолт М8х30 ГОСТ 7798-70 2 шт.\n"
+            "Гайка М8 ГОСТ 5915-70 6 шт.\nШайба 8 ГОСТ 11371-78 6 шт.\n"
+            "Шайба 8 65Г ГОСТ 6402-70 6 шт.",
+}
+
+
+def test_legit_symbols_and_latin_words_are_clean():
+    for name, text in LEGIT.items():
+        assert text_confidence(text) >= 0.75, name
+
+
+BROKEN = {
+    "homoglyph": "Pocсия Mocква Кaзaнь Нoвгoрoд Сaмaрa Пeрмь Тoмск Oмск Уфa Сoчи "
+                 "Чeлябинск Вoлгoгрaд Вoрoнеж",
+    "replacement": "\ufffd\ufffd текст \ufffd\ufffd\ufffd странный \ufffd\ufffd\ufffd\ufffd "
+                   "символы \ufffd\ufffd\ufffd \ufffd\ufffd\ufffd\ufffd\ufffd еще текст текст",
+}
+
+
+def test_homoglyphs_and_replacement_chars_score_zero():
+    for name, text in BROKEN.items():
+        assert text_confidence(text) == 0.0, name
+
+
+def test_repetition_loops_score_low():
+    assert text_confidence("болт " * 30) < 0.5
+    assert text_confidence("в соответствии с требованиями " * 12) < 0.5

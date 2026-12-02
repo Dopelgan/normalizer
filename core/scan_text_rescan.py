@@ -39,6 +39,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, NamedTuple, Sequence
 
@@ -66,11 +67,16 @@ UNKNOWN_NO_TEXT_CONFIDENCE = 0.5
 # Доля испорченных слов: до первой оценка — потолок, на второй — ноль.
 _BAD_TOLERATED = 0.05
 _BAD_FULL = 0.3
-# Знак, которого в документе не бывает: не буква, не цифра, не пробел и не
-# обычная пунктуация, математика или типографика (U+FFFD, управляющие, …).
-_ODD_CHAR = re.compile(
-    r"[^\w\s.,;:!?()\[\]{}«»„“”\"'’`\-‐–—/\\+=*%№°<>|#&@^~$±×÷·…§©®™≤≥≈≠∅⌀]"
-)
+# Знаки, которых в документе не бывает: управляющие и служебные символы,
+# частная область, суррогаты, неназначенные и U+FFFD. Символы (GD&T, флажки
+# списков, маркеры, математика) — законное содержание технического текста.
+_ODD_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Cn"})
+_REPLACEMENT = "\ufffd"
+# Петля повтора: доля повторных триграмм слов сверх этой — порча.
+_REPEAT_TOLERATED = 0.3
+# Меньше триграмм — о повторе судить не по чему.
+_REPEAT_MIN_NGRAMS = 8
+_TOKEN_EDGE = re.compile(r"^\W+|\W+$")
 
 
 class PageText(NamedTuple):
@@ -119,15 +125,49 @@ def corruption_share(text: str) -> float:
     return bad / len(words)
 
 
+def _odd_share(text: str) -> float:
+    visible = [ch for ch in text if not ch.isspace()]
+    odd = sum(
+        1 for ch in visible
+        if ch == _REPLACEMENT or unicodedata.category(ch) in _ODD_CATEGORIES
+    )
+    return odd / max(1, len(visible))
+
+
+def _mixed_token_share(text: str) -> float:
+    """
+    Доля слов, где кириллица и латиница стоят внутри одного слова
+    («Pocсия» с латинскими P и o). Слово целиком латиницей — чисто:
+    Siemens, SIMATIC, Modbus в русском тексте законны.
+    """
+    words = _WORD.findall(text)
+    if not words:
+        return 0.0
+    mixed = sum(1 for w in words if _CYRILLIC.search(w) and _LATIN.search(w))
+    return mixed / len(words)
+
+
+def _repeat_share(text: str) -> float:
+    """Петля повтора: доля повторных триграмм слов сверх допустимой."""
+    words = [_TOKEN_EDGE.sub("", w).lower() for w in text.split()]
+    words = [w for w in words if w]
+    grams = [tuple(words[i:i + 3]) for i in range(len(words) - 2)]
+    if len(grams) < _REPEAT_MIN_NGRAMS:
+        return 0.0
+    repeated = 1.0 - len(set(grams)) / len(grams)
+    return max(0.0, repeated - _REPEAT_TOLERATED)
+
+
 def text_confidence(text: str) -> float:
     """
     Оценка уверенности по виду текста — для блоков, у которых движок
-    оценки не отдал. Признаки порчи: путаница алфавитов
-    (`corruption_share`), мусорные токены повёрнутого текста
-    (`block_cleanup.junk_share`) и знаки, которых в документе не бывает.
-    Чистый текст получает потолок `UNKNOWN_CONFIDENCE_CAP`, не единицу;
-    с ростом доли порчи оценка линейно падает до нуля. Короче `_MIN_CHARS`
-    судить не по чему — потолок; текста нет — `UNKNOWN_NO_TEXT_CONFIDENCE`.
+    оценки не отдал. Признаки порчи: латиница и кириллица внутри одного
+    слова, мусорные токены повёрнутого текста (`block_cleanup.junk_share`),
+    служебные знаки и U+FFFD, петля повтора одного слова или оборота.
+    Связная бессмыслица не ловится. Чистый текст получает потолок
+    `UNKNOWN_CONFIDENCE_CAP`, не единицу; с ростом доли порчи оценка
+    линейно падает до нуля. Короче `_MIN_CHARS` судить не по чему —
+    потолок; текста нет — `UNKNOWN_NO_TEXT_CONFIDENCE`.
     """
     # Ленивый импорт: пакет core.providers при загрузке тянет
     # chunking_strategy, который сам зовёт эту функцию.
@@ -138,9 +178,10 @@ def text_confidence(text: str) -> float:
         return UNKNOWN_NO_TEXT_CONFIDENCE
     if len(clean) < _MIN_CHARS:
         return UNKNOWN_CONFIDENCE_CAP
-    visible = [ch for ch in clean if not ch.isspace()]
-    odd = len(_ODD_CHAR.findall(clean)) / max(1, len(visible))
-    bad = max(corruption_share(clean), junk_share(clean), min(1.0, 3 * odd))
+    bad = max(
+        _mixed_token_share(clean), junk_share(clean),
+        min(1.0, 3 * _odd_share(clean)), _repeat_share(clean),
+    )
     share = (_BAD_FULL - bad) / (_BAD_FULL - _BAD_TOLERATED)
     return round(UNKNOWN_CONFIDENCE_CAP * max(0.0, min(1.0, share)), 3)
 

@@ -530,6 +530,12 @@ class MinerUPrefetch:
             pass
 
 
+def _is_vlm(backend: Optional[str] = None) -> bool:
+    """VLM-бэкенд MinerU (оценок блоков не отдаёт); пусто — MINERU_BACKEND."""
+    name = str(backend or settings.MINERU_BACKEND or "").lower()
+    return name.startswith("vlm")
+
+
 class MinerUParserProvider(DocumentParserProvider):
     # Когда сервис не отвечает, об этом помнит весь процесс: иначе каждый
     # уровень лестницы заново ждёт таймаут соединения и заново прогоняет
@@ -1049,15 +1055,15 @@ class MinerUParserProvider(DocumentParserProvider):
         # Оценок нет в content_list и md_content ни у одного бэкенда, но у
         # pipeline эти пути остаются прежними: неизвестными их считаем только
         # для VLM (поле ответа `backend`, без него — MINERU_BACKEND).
-        backend = str(payload.get("backend") or settings.MINERU_BACKEND or "")
-        known = not backend.lower().startswith("vlm")
+        backend = payload.get("backend")
+        known = not _is_vlm(backend)
 
         for filename, result in results.items():
             images = self._store_images(result.get("images") or {}, asset_prefix, filename)
 
             middle = self._loads(result.get("middle_json"))
             if middle:
-                got, pages = self._blocks_from_middle_json(middle, images)
+                got, pages = self._blocks_from_middle_json(middle, images, backend)
                 if got:
                     blocks.extend(got)
                     page_count = max(page_count, pages)
@@ -1127,9 +1133,13 @@ class MinerUParserProvider(DocumentParserProvider):
 
     # ------------------------------------------------------- middle_json
     def _blocks_from_middle_json(
-        self, middle_json: Dict[str, Any], images: Dict[str, str]
+        self, middle_json: Dict[str, Any], images: Dict[str, str],
+        backend: Optional[str] = None,
     ) -> Tuple[List[ParsedBlock], int]:
         pdf_info = middle_json.get("pdf_info") or []
+        # Бэкенд: метка самого middle_json (`_backend`), затем поле ответа,
+        # затем MINERU_BACKEND. Только у VLM «нет score» — неизвестность.
+        vlm = _is_vlm(middle_json.get("_backend") or backend)
         blocks: List[ParsedBlock] = []
         order = 0
 
@@ -1152,7 +1162,7 @@ class MinerUParserProvider(DocumentParserProvider):
             raw_blocks.extend(page.get("discarded_blocks") or [])
 
             for raw in raw_blocks:
-                block = self._block_from_raw(raw, page_no, width, height, images, order)
+                block = self._block_from_raw(raw, page_no, width, height, images, order, vlm)
                 if block is not None:
                     blocks.append(block)
                     order += 1
@@ -1167,13 +1177,15 @@ class MinerUParserProvider(DocumentParserProvider):
         height: float,
         images: Dict[str, str],
         order: int,
+        vlm: bool = False,
     ) -> Optional[ParsedBlock]:
         raw_type = str(raw.get("type", "text")).lower()
         bbox = self._norm_bbox(raw.get("bbox") or raw.get("poly"), width, height)
         # VLM-бэкенд оценок не отдаёт: «нет score» — это неизвестная
         # уверенность, а не идеальная. Прежнее значение 1.0 сохраняем
         # числом (потребители не меняются), но помечаем как неизвестное.
-        has_score = raw.get("score") is not None
+        # У pipeline блок без score остаётся известным (прежняя 1.0).
+        has_score = raw.get("score") is not None or not vlm
         confidence = float(raw.get("score", 1.0) or 1.0)
 
         if raw_type in _TEXTISH:
