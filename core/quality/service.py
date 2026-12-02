@@ -771,21 +771,29 @@ def _probe_from_blocks(blocks) -> _OcrProbe:
     Проба по блокам распознавания. Вес блока — длина его текста: строка из
     двух символов не должна весить столько же, сколько абзац.
     """
-    # Блок без оценки (VLM-бэкенд MinerU) уверенности не несёт: в среднее и
-    # в долю слабых он не входит. Если оценок нет ни у одного — сигнала нет,
-    # как у пустого результата, а не «идеально».
-    blocks = [b for b in blocks or [] if getattr(b, "confidence_known", True)]
+    # Сюда приходят только блоки Tesseract (`_quick_ocr`), у них оценка есть
+    # всегда; MinerU, в том числе VLM, в пробу не попадает. Блок без оценки
+    # от другого источника получает оценку по виду текста, а не формальную
+    # единицу и не выпадает из пробы (иначе проба без единого известного
+    # блока выглядела бы как «текста нет»).
+    from core.scan_text_rescan import blocks_confidence
+
+    blocks = list(blocks or [])
     if not blocks:
         return _OcrProbe(confidence=0.0, blocks=0)
 
+    unknown = [b for b in blocks if not getattr(b, "confidence_known", True)]
+    estimate = blocks_confidence(unknown) if unknown else 0.0
+    scores = [
+        block.confidence if getattr(block, "confidence_known", True) else estimate
+        for block in blocks
+    ]
     weights = [max(1, len(block.text or "")) for block in blocks]
     total = sum(weights)
-    confidence = sum(
-        block.confidence * weight for block, weight in zip(blocks, weights)
-    ) / total
+    confidence = sum(score * weight for score, weight in zip(scores, weights)) / total
     weak = sum(
-        weight for block, weight in zip(blocks, weights)
-        if block.confidence < settings.QG_OCR_BLOCK_CONFIDENCE
+        weight for score, weight in zip(scores, weights)
+        if score < settings.QG_OCR_BLOCK_CONFIDENCE
     )
     sample = " ".join(
         (block.text or "").strip() for block in blocks if (block.text or "").strip()

@@ -27,6 +27,7 @@ from core.ladder.context import (
     DocumentContext,
 )
 from core.models.parse_result import ParseResult
+from core.scan_text_rescan import blocks_confidence
 
 logger = logging.getLogger(__name__)
 
@@ -118,12 +119,25 @@ def score_result(
 
 
 def _weighted_confidence(result: ParseResult) -> float:
-    """Средняя уверенность, взвешенная по объёму текста блока."""
+    """
+    Средняя уверенность, взвешенная по объёму текста блока.
+
+    Блок без оценки движка (`confidence_known=False`, VLM-бэкенд MinerU)
+    несёт формальную единицу; брать её нельзя — каша из модели прошла бы
+    порог только за счёт неё. Таким блокам ставится одна оценка по виду их
+    общего текста (`scan_text_rescan.blocks_confidence`, не выше 0.9).
+    Блоки с оценкой считаются как прежде.
+    """
     weights = [max(1, len((b.text or "")) + _table_weight(b)) for b in result.blocks]
     total = sum(weights)
     if not total:
         return 0.0
-    return sum(b.confidence * w for b, w in zip(result.blocks, weights)) / total
+    unknown = [b for b in result.blocks if not b.confidence_known]
+    estimate = blocks_confidence(unknown) if unknown else 0.0
+    return sum(
+        (b.confidence if b.confidence_known else estimate) * w
+        for b, w in zip(result.blocks, weights)
+    ) / total
 
 
 def _table_weight(block) -> int:

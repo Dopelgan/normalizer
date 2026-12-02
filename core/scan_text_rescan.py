@@ -55,11 +55,30 @@ _RUSSIAN_SHARE = 0.6
 _MIN_CHARS = 60
 
 
+# Пометка фрагмента, чья уверенность не измерена движком (VLM-бэкенд MinerU
+# оценок не отдаёт): `confidence` такого фрагмента — оценка по виду текста.
+CONFIDENCE_UNKNOWN = "CONFIDENCE_UNKNOWN"
+# Потолок оценки по тексту: вид текста — не прочтение с баллом, и выдавать
+# его за идеальную уверенность нельзя.
+UNKNOWN_CONFIDENCE_CAP = 0.9
+# Оценка, когда текста нет вовсе (картинка): судить не по чему.
+UNKNOWN_NO_TEXT_CONFIDENCE = 0.5
+# Доля испорченных слов: до первой оценка — потолок, на второй — ноль.
+_BAD_TOLERATED = 0.05
+_BAD_FULL = 0.3
+# Знак, которого в документе не бывает: не буква, не цифра, не пробел и не
+# обычная пунктуация, математика или типографика (U+FFFD, управляющие, …).
+_ODD_CHAR = re.compile(
+    r"[^\w\s.,;:!?()\[\]{}«»„“”\"'’`\-‐–—/\\+=*%№°<>|#&@^~$±×÷·…§©®™≤≥≈≠∅⌀]"
+)
+
+
 class PageText(NamedTuple):
-    """Запись распознавания страницы: оценка и текст."""
+    """Запись распознавания страницы: оценка, текст и известна ли оценка."""
 
     confidence: float
     text: str
+    known: bool = True
 
 
 @dataclass
@@ -100,6 +119,43 @@ def corruption_share(text: str) -> float:
     return bad / len(words)
 
 
+def text_confidence(text: str) -> float:
+    """
+    Оценка уверенности по виду текста — для блоков, у которых движок
+    оценки не отдал. Признаки порчи: путаница алфавитов
+    (`corruption_share`), мусорные токены повёрнутого текста
+    (`block_cleanup.junk_share`) и знаки, которых в документе не бывает.
+    Чистый текст получает потолок `UNKNOWN_CONFIDENCE_CAP`, не единицу;
+    с ростом доли порчи оценка линейно падает до нуля. Короче `_MIN_CHARS`
+    судить не по чему — потолок; текста нет — `UNKNOWN_NO_TEXT_CONFIDENCE`.
+    """
+    # Ленивый импорт: пакет core.providers при загрузке тянет
+    # chunking_strategy, который сам зовёт эту функцию.
+    from core.providers.block_cleanup import junk_share
+
+    clean = (text or "").strip()
+    if not clean:
+        return UNKNOWN_NO_TEXT_CONFIDENCE
+    if len(clean) < _MIN_CHARS:
+        return UNKNOWN_CONFIDENCE_CAP
+    visible = [ch for ch in clean if not ch.isspace()]
+    odd = len(_ODD_CHAR.findall(clean)) / max(1, len(visible))
+    bad = max(corruption_share(clean), junk_share(clean), min(1.0, 3 * odd))
+    share = (_BAD_FULL - bad) / (_BAD_FULL - _BAD_TOLERATED)
+    return round(UNKNOWN_CONFIDENCE_CAP * max(0.0, min(1.0, share)), 3)
+
+
+def blocks_confidence(blocks: Sequence) -> float:
+    """
+    Оценка по тексту для группы блоков без оценки движка (текст или ячейки
+    таблицы вместе): короткие блоки по одному не оцениваются, а вместе —
+    да, поэтому группа меряется целиком.
+    """
+    from core.providers.block_cleanup import table_text
+
+    return text_confidence("\n".join(table_text(block) for block in blocks))
+
+
 def page_verdict(
     items: Sequence[PageText],
     score_threshold: float = 0.8,
@@ -111,9 +167,15 @@ def page_verdict(
     verdict = Verdict(chars=chars)
     if chars < _MIN_CHARS:
         return verdict
+    # Записи без оценки движка (VLM) не считаются уверенными: им ставится
+    # оценка по виду их общего текста на странице — по отдельной короткой
+    # записи судить не по чему.
+    unknown = [item.text or "" for item in items if not item.known]
+    estimate = text_confidence("\n".join(unknown)) if unknown else 0.0
     weight = sum(max(len((item.text or "").strip()), 1) for item in items)
     verdict.score = sum(
-        item.confidence * max(len((item.text or "").strip()), 1) for item in items
+        (item.confidence if item.known else estimate)
+        * max(len((item.text or "").strip()), 1) for item in items
     ) / weight
     verdict.mixed_share = corruption_share("\n".join(texts))
     if verdict.score < score_threshold:
@@ -137,7 +199,8 @@ def poor_pages(
         if fragment.provenance.method not in OCR_METHODS:
             continue
         pages.setdefault(int(fragment.position.page), []).append(
-            PageText(float(fragment.confidence or 0.0), fragment.content.text or "")
+            PageText(float(fragment.confidence or 0.0), fragment.content.text or "",
+                     CONFIDENCE_UNKNOWN not in (fragment.warnings or []))
         )
     verdicts = {}
     for page, items in sorted(pages.items()):

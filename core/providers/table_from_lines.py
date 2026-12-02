@@ -157,7 +157,9 @@ def degrade(block: ParsedBlock, lines: Sequence[Any]) -> List[ParsedBlock]:
                 continue
             replacements.append(ParsedBlock(
                 type="formula", text=cell, page=block.page, bbox=list(block.bbox),
-                confidence=block.confidence, method="mineru_formula",
+                # Оценка — от таблицы-источника; неизвестная остаётся неизвестной.
+                confidence=block.confidence, confidence_known=block.confidence_known,
+                method="mineru_formula",
             ))
 
     for line in lines:

@@ -86,7 +86,7 @@ from core.providers.vector_drawing import structure_ratio
 from core.drawing_quality import apply_drawing_quality
 from core.drawing_stale_sources import suppress_stale_sources
 from core.drawing_transcript import apply_transcripts
-from core.scan_text_rescan import poor_pages
+from core.scan_text_rescan import CONFIDENCE_UNKNOWN, poor_pages
 from core import sheet_text_route
 
 logger = logging.getLogger(__name__)
@@ -1094,7 +1094,11 @@ class DrawingProcessor:
                  "sheet": source.position.sheet if source.position else None}
                 for region in drawing_result.get("missing_regions") or []
             ],
-            warnings=list(dict.fromkeys(source.warnings + list(drawing_result.get("warnings") or []))),
+            # Неизвестная уверенность картинки-источника к листу не относится:
+            # у листа своя уверенность — по полям модели.
+            warnings=list(dict.fromkeys(
+                [w for w in source.warnings if w != CONFIDENCE_UNKNOWN]
+                + list(drawing_result.get("warnings") or []))),
             provenance=Provenance(method=method, strategy_level=level, source="drawing",
                                   source_unit_id=source.provenance.source_unit_id),
             graph_nodes=list(source.graph_nodes),

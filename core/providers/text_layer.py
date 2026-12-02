@@ -1156,6 +1156,7 @@ def _rebuild_text_block(
     block.bbox = merge_line_bboxes(matched)
     block.method = source.method
     block.confidence = source.confidence_of(matched)
+    block.confidence_known = True  # оценка теперь от строк слоя
     recognition_lines.apply(block, matched, _line_source(source), exact=source.exact,
                             page_rotation=turn)
     stats.rebuilt_blocks += 1
@@ -1190,6 +1191,7 @@ def _fix_formula(
         block.bbox = merge_line_bboxes(matched)
         block.method = source.method
         block.confidence = source.confidence_of(matched)
+        block.confidence_known = True  # оценка теперь от строк слоя
         recognition_lines.apply(block, matched, _line_source(source), exact=source.exact,
                                 page_rotation=turn)
         stats.repaired_formulas += 1

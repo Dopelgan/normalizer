@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from core.models.parse_result import ParsedBlock
+from core.scan_text_rescan import blocks_confidence
 
 
 @dataclass
@@ -41,7 +42,19 @@ class ChunkItem:
             return 1.0
         weights = [max(1, len(b.text or "")) for b in self.blocks]
         total = sum(weights)
-        return sum(b.confidence * w for b, w in zip(self.blocks, weights)) / total
+        # Блок без оценки движка (VLM) идёт с оценкой по виду текста, а не
+        # с формальной единицей (см. `scan_text_rescan.blocks_confidence`).
+        unknown = [b for b in self.blocks if not b.confidence_known]
+        estimate = blocks_confidence(unknown) if unknown else 0.0
+        return sum(
+            (b.confidence if b.confidence_known else estimate) * w
+            for b, w in zip(self.blocks, weights)
+        ) / total
+
+    @property
+    def confidence_known(self) -> bool:
+        """Есть ли у всех блоков фрагмента оценка движка."""
+        return all(b.confidence_known for b in self.blocks)
 
     @property
     def method(self) -> Optional[str]:

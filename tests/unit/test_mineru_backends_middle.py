@@ -36,15 +36,17 @@ def test_vlm_same_structure_unknown_confidence():
     table = next(b for b in vlm if b.type == "table")
     assert table.table_data and table.table_data["rows"]
     assert vlm and not any(b.confidence_known for b in vlm)
+    # Проба (в проде — только Tesseract) блок без оценки не выбрасывает и
+    # формальной единицы не берёт: оценка по виду текста, не выше 0.9.
     probe = _probe_from_blocks(vlm)
-    assert probe.blocks == 0 and probe.confidence == 0.0
+    assert probe.blocks == len(vlm) and 0.0 < probe.confidence <= 0.9
 
 
-def test_probe_skips_unknown_in_mixed():
+def test_probe_mixed_keeps_known_scores():
     pipe, _ = _parse("synthetic_pipeline.json")
     vlm, _ = _parse("synthetic_vlm_engine.json")
     mixed = _probe_from_blocks(pipe + vlm)
-    assert mixed.blocks == len(pipe)
+    assert mixed.blocks == len(pipe) + len(vlm)
 
 
 def _page(idx, text, merge_prev=False):

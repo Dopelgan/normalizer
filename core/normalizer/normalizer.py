@@ -31,6 +31,7 @@ from core.normalizer.completeness import (
 )
 from core.providers.vector_drawing import structure_ratio
 from core.providers.chunking_strategy import ChunkItem
+from core.scan_text_rescan import CONFIDENCE_UNKNOWN, blocks_confidence
 from core.source_contract import attach_source, source_unit_ids
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,23 @@ def _sheet_of(blocks, default: Optional[str]) -> Optional[str]:
         if block.sheet_name:
             return block.sheet_name
     return default
+
+
+def _block_confidence(block: ParsedBlock) -> float:
+    """
+    Уверенность фрагмента из одного блока. Без оценки движка (VLM-бэкенд
+    MinerU) формальная единица не публикуется: вместо неё — оценка по виду
+    текста блока, у картинки — 0.5 (`scan_text_rescan.text_confidence`).
+    Поле контракта остаётся числом; неизвестность видна по предупреждению
+    `CONFIDENCE_UNKNOWN`.
+    """
+    if block.confidence_known:
+        return round(block.confidence, 3)
+    return blocks_confidence([block])
+
+
+def _unknown_warning(block: ParsedBlock) -> List[str]:
+    return [] if block.confidence_known else [CONFIDENCE_UNKNOWN]
 
 
 def parse_expression(text: Optional[str]) -> Optional[FormulaData]:
@@ -139,6 +157,7 @@ class TextNormalizer:
                     provenance=self._provenance(
                         "text", parse_result, is_fallback, item.method
                     ),
+                    warnings=[] if item.confidence_known else [CONFIDENCE_UNKNOWN],
                 )
                 collected.append((anchor, fragment, {"is_fallback": is_fallback}))
 
@@ -161,7 +180,8 @@ class TextNormalizer:
                     bbox=block.bbox, order=block.order
                 ),
                 section_title=block.section_title or metadata.get("section_title"),
-                confidence=round(block.confidence, 3),
+                confidence=_block_confidence(block),
+                warnings=_unknown_warning(block),
                 completeness=completeness,
                 provenance=self._provenance("table", parse_result, block.is_fallback, block.method),
             )
@@ -188,7 +208,8 @@ class TextNormalizer:
                     bbox=block.bbox, order=block.order
                 ),
                 section_title=block.section_title or metadata.get("section_title"),
-                confidence=round(block.confidence, 3),
+                confidence=_block_confidence(block),
+                warnings=_unknown_warning(block),
                 completeness=completeness,
                 provenance=self._provenance("formula", parse_result, block.is_fallback, block.method),
             )
@@ -242,7 +263,8 @@ class TextNormalizer:
                     bbox=block.bbox, order=block.order
                 ),
                 section_title=block.section_title or metadata.get("section_title"),
-                confidence=round(block.confidence, 3),
+                confidence=_block_confidence(block),
+                warnings=_unknown_warning(block),
                 completeness=1.0,   # само изображение извлечено целиком
                 provenance=self._provenance("image", parse_result, block.is_fallback, block.method),
             )

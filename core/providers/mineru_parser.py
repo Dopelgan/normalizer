@@ -1068,9 +1068,11 @@ class MinerUParserProvider(DocumentParserProvider):
 
             md_content = result.get("md_content")
             if md_content:
-                blocks.append(
-                    ParsedBlock(type="text", text=md_content, page=1, bbox=[0, 0, 1, 1])
-                )
+                # В markdown оценок нет ни у одного бэкенда.
+                blocks.append(ParsedBlock(
+                    type="text", text=md_content, page=1, bbox=[0, 0, 1, 1],
+                    confidence_known=False,
+                ))
                 page_count = max(page_count, 1)
 
         for order, block in enumerate(blocks):
@@ -1293,6 +1295,8 @@ class MinerUParserProvider(DocumentParserProvider):
         """
         Резервный путь: координат в content_list нет, поэтому bbox остаётся
         на всю страницу, а полнота по площади в нормализаторе не считается.
+        Оценок (`score`) в content_list нет ни у одного бэкенда — уверенность
+        блоков неизвестна (`confidence_known=False`).
         """
         blocks: List[ParsedBlock] = []
         for order, item in enumerate(content_list):
@@ -1307,28 +1311,29 @@ class MinerUParserProvider(DocumentParserProvider):
                     type="text", text=str(text).strip(), page=page_no, order=order,
                     bbox=[0, 0, 1, 1],
                     section_title=str(text)[:200] if item.get("text_level") == 1 else None,
-                    method=METHOD_PARSER_OCR,
+                    method=METHOD_PARSER_OCR, confidence_known=False,
                 ))
             elif raw_type in _FORMULA:
                 text = item.get("text") or item.get("latex")
                 if not text:
                     continue
                 blocks.append(ParsedBlock(
-                    type="formula", text=str(text), page=page_no, order=order, bbox=[0, 0, 1, 1]
+                    type="formula", text=str(text), page=page_no, order=order, bbox=[0, 0, 1, 1],
+                    confidence_known=False,
                 ))
             elif raw_type == "table":
                 html = item.get("table_body") or item.get("html")
                 blocks.append(ParsedBlock(
                     type="table", table_data=parse_table_html(html) if html else None,
                     table_html=html, image_ref=self._image_uri(item, images),
-                    page=page_no, order=order, bbox=[0, 0, 1, 1],
+                    page=page_no, order=order, bbox=[0, 0, 1, 1], confidence_known=False,
                 ))
             elif raw_type in ("image", "figure"):
                 image_ref = self._image_uri(item, images)
                 if image_ref:
                     blocks.append(ParsedBlock(
                         type="image", image_ref=image_ref, page=page_no, order=order,
-                        bbox=[0, 0, 1, 1],
+                        bbox=[0, 0, 1, 1], confidence_known=False,
                     ))
         return blocks
 
