@@ -162,29 +162,25 @@ def _repeat_share(text: str) -> float:
     words = [_TOKEN_EDGE.sub("", w).lower() for w in text.split()]
     words = [w for w in words if w]
     n = len(words)
-    covered = 0
-    i = 0
-    while i < n:
-        run_end = i
-        for unit in range(1, _LOOP_MAX_UNIT + 1):
-            if i + unit * _LOOP_MIN_REPEATS > n:
-                break
-            # Дешёвая проверка первым словом, затем вся единица.
-            if words[i + unit] != words[i]:
+    # Для каждой длины единицы — один проход: серия совпадений
+    # words[j] == words[j - unit] длиной m — это повтор длиной m + unit.
+    # Так время линейно и на отвергнутых сериях (петля из одних цифр).
+    marked = bytearray(n)
+    for unit in range(1, _LOOP_MAX_UNIT + 1):
+        j = unit
+        while j < n:
+            if words[j] != words[j - unit]:
+                j += 1
                 continue
-            pattern = words[i:i + unit]
-            repeats = 1
-            while words[i + repeats * unit:i + (repeats + 1) * unit] == pattern:
-                repeats += 1
+            start = j - unit
+            while j < n and words[j] == words[j - unit]:
+                j += 1
+            repeats = (j - start) // unit
             length = repeats * unit
             if (repeats >= _LOOP_MIN_REPEATS and length >= _LOOP_MIN_WORDS
-                    and any(_PLAIN_WORD.match(w) for w in pattern)):
-                run_end = max(run_end, i + length)
-        if run_end > i:
-            covered += run_end - i
-            i = run_end
-        else:
-            i += 1
+                    and any(_PLAIN_WORD.match(w) for w in words[start:start + unit])):
+                marked[start:start + length] = b"" * length
+    covered = sum(marked)
     return covered / n if n else 0.0
 
 

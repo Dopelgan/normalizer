@@ -302,3 +302,13 @@ def test_short_grid_numeric_and_markup_repeats_are_not_loops():
     cells = "<td>—</td> <td>—</td> <td>—</td> <td>—</td> " * 8
     assert text_confidence(" ".join(_BODIES[:3]) + " " + numbers) >= 0.75
     assert text_confidence(" ".join(_BODIES[:3]) + " " + cells) >= 0.75
+
+
+def test_long_numeric_repeat_is_fast():
+    import time
+
+    from core.scan_text_rescan import text_confidence
+
+    start = time.monotonic()
+    text_confidence("1 " * 100_000)
+    assert time.monotonic() - start < 5
