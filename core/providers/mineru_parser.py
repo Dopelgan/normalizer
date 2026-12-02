@@ -1164,6 +1164,10 @@ class MinerUParserProvider(DocumentParserProvider):
     ) -> Optional[ParsedBlock]:
         raw_type = str(raw.get("type", "text")).lower()
         bbox = self._norm_bbox(raw.get("bbox") or raw.get("poly"), width, height)
+        # VLM-бэкенд оценок не отдаёт: «нет score» — это неизвестная
+        # уверенность, а не идеальная. Прежнее значение 1.0 сохраняем
+        # числом (потребители не меняются), но помечаем как неизвестное.
+        has_score = raw.get("score") is not None
         confidence = float(raw.get("score", 1.0) or 1.0)
 
         if raw_type in _TEXTISH:
@@ -1172,7 +1176,7 @@ class MinerUParserProvider(DocumentParserProvider):
                 return None
             return ParsedBlock(
                 type="text", text=text, page=page_no, bbox=bbox, order=order,
-                confidence=confidence, page_size=[width, height] if width else None,
+                confidence=confidence, confidence_known=has_score, page_size=[width, height] if width else None,
                 section_title=text[:200] if raw.get("type") == "title" else None,
                 method=METHOD_PARSER_OCR,
                 **self._line_fields(raw, width, height),
@@ -1184,7 +1188,7 @@ class MinerUParserProvider(DocumentParserProvider):
                 return None
             return ParsedBlock(
                 type="formula", text=str(text), page=page_no, bbox=bbox, order=order,
-                confidence=confidence, page_size=[width, height] if width else None,
+                confidence=confidence, confidence_known=has_score, page_size=[width, height] if width else None,
                 method="mineru_formula",
             )
 
@@ -1195,7 +1199,7 @@ class MinerUParserProvider(DocumentParserProvider):
                 type="table", table_data=table_data, table_html=html,
                 text=self._text_from_block(raw) or None,
                 image_ref=self._image_uri(raw, images), page=page_no, bbox=bbox,
-                order=order, confidence=confidence,
+                order=order, confidence=confidence, confidence_known=has_score,
                 page_size=[width, height] if width else None,
                 method="mineru_table",
             )
@@ -1206,7 +1210,7 @@ class MinerUParserProvider(DocumentParserProvider):
                 return None
             return ParsedBlock(
                 type="image", image_ref=image_ref, page=page_no, bbox=bbox, order=order,
-                confidence=confidence, page_size=[width, height] if width else None,
+                confidence=confidence, confidence_known=has_score, page_size=[width, height] if width else None,
                 method="mineru_image",
             )
 
