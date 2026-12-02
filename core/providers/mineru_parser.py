@@ -1046,6 +1046,11 @@ class MinerUParserProvider(DocumentParserProvider):
 
         blocks: List[ParsedBlock] = []
         page_count = 0
+        # Оценок нет в content_list и md_content ни у одного бэкенда, но у
+        # pipeline эти пути остаются прежними: неизвестными их считаем только
+        # для VLM (поле ответа `backend`, без него — MINERU_BACKEND).
+        backend = str(payload.get("backend") or settings.MINERU_BACKEND or "")
+        known = not backend.lower().startswith("vlm")
 
         for filename, result in results.items():
             images = self._store_images(result.get("images") or {}, asset_prefix, filename)
@@ -1060,7 +1065,7 @@ class MinerUParserProvider(DocumentParserProvider):
 
             content_list = self._loads(result.get("content_list"))
             if content_list:
-                got = self._blocks_from_content_list(content_list, images)
+                got = self._blocks_from_content_list(content_list, images, known)
                 if got:
                     blocks.extend(got)
                     page_count = max(page_count, max((b.page for b in got), default=0))
@@ -1068,10 +1073,9 @@ class MinerUParserProvider(DocumentParserProvider):
 
             md_content = result.get("md_content")
             if md_content:
-                # В markdown оценок нет ни у одного бэкенда.
                 blocks.append(ParsedBlock(
                     type="text", text=md_content, page=1, bbox=[0, 0, 1, 1],
-                    confidence_known=False,
+                    confidence_known=known,
                 ))
                 page_count = max(page_count, 1)
 
@@ -1290,13 +1294,14 @@ class MinerUParserProvider(DocumentParserProvider):
 
     # ----------------------------------------------------- content_list
     def _blocks_from_content_list(
-        self, content_list: List[Dict[str, Any]], images: Dict[str, str]
+        self, content_list: List[Dict[str, Any]], images: Dict[str, str],
+        known: bool = True,
     ) -> List[ParsedBlock]:
         """
         Резервный путь: координат в content_list нет, поэтому bbox остаётся
         на всю страницу, а полнота по площади в нормализаторе не считается.
-        Оценок (`score`) в content_list нет ни у одного бэкенда — уверенность
-        блоков неизвестна (`confidence_known=False`).
+        Оценок (`score`) в content_list нет; `known=False` (только VLM) помечает
+        уверенность блоков неизвестной, у pipeline всё как прежде.
         """
         blocks: List[ParsedBlock] = []
         for order, item in enumerate(content_list):
@@ -1311,7 +1316,7 @@ class MinerUParserProvider(DocumentParserProvider):
                     type="text", text=str(text).strip(), page=page_no, order=order,
                     bbox=[0, 0, 1, 1],
                     section_title=str(text)[:200] if item.get("text_level") == 1 else None,
-                    method=METHOD_PARSER_OCR, confidence_known=False,
+                    method=METHOD_PARSER_OCR, confidence_known=known,
                 ))
             elif raw_type in _FORMULA:
                 text = item.get("text") or item.get("latex")
@@ -1319,21 +1324,21 @@ class MinerUParserProvider(DocumentParserProvider):
                     continue
                 blocks.append(ParsedBlock(
                     type="formula", text=str(text), page=page_no, order=order, bbox=[0, 0, 1, 1],
-                    confidence_known=False,
+                    confidence_known=known,
                 ))
             elif raw_type == "table":
                 html = item.get("table_body") or item.get("html")
                 blocks.append(ParsedBlock(
                     type="table", table_data=parse_table_html(html) if html else None,
                     table_html=html, image_ref=self._image_uri(item, images),
-                    page=page_no, order=order, bbox=[0, 0, 1, 1], confidence_known=False,
+                    page=page_no, order=order, bbox=[0, 0, 1, 1], confidence_known=known,
                 ))
             elif raw_type in ("image", "figure"):
                 image_ref = self._image_uri(item, images)
                 if image_ref:
                     blocks.append(ParsedBlock(
                         type="image", image_ref=image_ref, page=page_no, order=order,
-                        bbox=[0, 0, 1, 1], confidence_known=False,
+                        bbox=[0, 0, 1, 1], confidence_known=known,
                     ))
         return blocks
 

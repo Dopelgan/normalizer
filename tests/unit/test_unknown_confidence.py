@@ -122,16 +122,42 @@ def test_normalizer_known_blocks_unchanged():
 
 
 # ---------------------------------------------- резервные пути и замены
-def test_mineru_content_list_and_markdown_unknown():
+_CONTENT_LIST = [
+    {"type": "text", "text": "Абзац", "page_idx": 0},
+    {"type": "equation", "text": "x = 1", "page_idx": 0},
+    {"type": "table", "table_body": "<table><tr><td>1</td></tr></table>", "page_idx": 0},
+]
+
+
+def _fallback_blocks(backend=None):
+    import json
+
     provider = MinerUParserProvider.__new__(MinerUParserProvider)
-    blocks = provider._blocks_from_content_list([
-        {"type": "text", "text": "Абзац", "page_idx": 0},
-        {"type": "equation", "text": "x = 1", "page_idx": 0},
-        {"type": "table", "table_body": "<table><tr><td>1</td></tr></table>", "page_idx": 0},
-    ], {})
-    assert blocks and not any(b.confidence_known for b in blocks)
-    md, _ = provider._extract({"results": {"f": {"md_content": "# Текст"}}}, "assets/x")
-    assert md and not md[0].confidence_known
+    provider._store_images = lambda *args: {}
+    payload = {"results": {
+        "a": {"content_list": json.dumps(_CONTENT_LIST)},
+        "b": {"md_content": "# Текст"},
+    }}
+    if backend:
+        payload["backend"] = backend
+    blocks, _ = provider._extract(payload, "assets/x")
+    return blocks
+
+
+def test_vlm_content_list_and_markdown_unknown(monkeypatch):
+    monkeypatch.setattr(settings, "MINERU_BACKEND", "pipeline")
+    blocks = _fallback_blocks("vlm-engine")
+    assert len(blocks) == 4 and not any(b.confidence_known for b in blocks)
+    monkeypatch.setattr(settings, "MINERU_BACKEND", "vlm-http-client")
+    assert not any(b.confidence_known for b in _fallback_blocks())
+
+
+def test_pipeline_fallbacks_stay_known(monkeypatch):
+    monkeypatch.setattr(settings, "MINERU_BACKEND", "pipeline")
+    blocks = _fallback_blocks()
+    assert len(blocks) == 4 and all(b.confidence_known for b in blocks)
+    monkeypatch.setattr(settings, "MINERU_BACKEND", "vlm-engine")
+    assert all(b.confidence_known for b in _fallback_blocks("pipeline"))
 
 
 def test_degraded_table_formula_inherits_unknown():
