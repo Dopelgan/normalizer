@@ -37,7 +37,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
+from ipaddress import ip_address
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 import requests
 
@@ -531,6 +533,8 @@ class MinerUPrefetch:
 
 
 HTTP_CLIENT_BACKEND = "vlm-http-client"
+# Имя сервиса compose: без точки, то есть не внешний домен.
+_SERVICE_NAME = re.compile(r"[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?")
 _warned_bad_server_url: set = set()
 
 
@@ -541,9 +545,6 @@ def _server_url_allowed(url: str) -> bool:
     mineru-api в режиме клиента запускается с --allow-public-http-client и сам
     ходит по присланному адресу; чужой адрес из настроек — путь к SSRF.
     """
-    from ipaddress import ip_address
-    from urllib.parse import urlsplit
-
     try:
         parts = urlsplit(url.strip())
         host = parts.hostname
@@ -558,15 +559,17 @@ def _server_url_allowed(url: str) -> bool:
         addr = ip_address(host)
     except ValueError:
         # Имя: только служебное имя без точки (mineru-vllm) или localhost.
-        return host == "localhost" or re.fullmatch(r"[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?", host) is not None
-    return addr.is_loopback or (addr.is_private and not addr.is_link_local and not addr.is_unspecified)
+        return host == "localhost" or _SERVICE_NAME.fullmatch(host) is not None
+    if addr.is_loopback:
+        return True
+    return addr.is_private and not addr.is_link_local and not addr.is_unspecified
 
 
 def _http_client_server_url() -> Optional[str]:
     """Адрес сервера модели, если режим `vlm-http-client` включён и адрес
     допустим; иначе None — и разбор идёт прежним MINERU_BACKEND."""
-    wants = settings.MINERU_VLM_HTTP_CLIENT or str(settings.MINERU_BACKEND or "").lower() == HTTP_CLIENT_BACKEND
-    if not wants:
+    backend = str(settings.MINERU_BACKEND or "").lower()
+    if not (settings.MINERU_VLM_HTTP_CLIENT or backend == HTTP_CLIENT_BACKEND):
         return None
     url = str(settings.MINERU_VLM_SERVER_URL or "").strip()
     if url and _server_url_allowed(url):
