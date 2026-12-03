@@ -19,6 +19,7 @@ import re
 from typing import List, Optional
 
 from core import filetypes
+from core.ladder import text_layer_route
 from core.ladder.base import Strategy
 from core.ladder.context import DocumentContext
 from core.models.parse_result import ParsedBlock, ParseResult
@@ -54,17 +55,41 @@ class PdfTextLayerStrategy(Strategy):
         if layer is None:
             raise ValueError("У документа нет текстового слоя")
 
+        # Маршрут по текстовому слою (LADDER_TEXT_LAYER_ROUTE): у
+        # подходящего цифрового PDF таблицы с линейной сеткой собираются из
+        # файла, и MinerU ради них не нужен. Флаг выключен или документ не
+        # подошёл — уровень прежний.
+        route = None
+        tables: dict = {}
+        if text_layer_route.enabled():
+            route = text_layer_route.verdict(context)
+            if route.eligible:
+                with_text = sorted(p for p in layer.pages if layer.char_count(p))
+                found = text_layer_route.find_tables(context.data, with_text)
+                if found is None:
+                    logger.info("Маршрут по слою не взят для %s: таблицы не читаются из файла",
+                                context.uri)
+                    route = None
+                else:
+                    tables = found
+            else:
+                logger.info("Маршрут по слою не взят для %s: %s", context.uri, route.reason)
+                route = None
+
         blocks: List[ParsedBlock] = []
         for page in sorted(layer.pages):
             if layer.overlay_only(page):
                 continue
-            lines = [line for line in layer.lines(page) if line.char_count()]
+            page_tables = tables.get(page, [])
+            lines = [line for line in layer.lines(page) if line.char_count()
+                     and not any(text_layer_route.inside(line.bbox, box) for box, _ in page_tables)]
+            page_blocks: List[ParsedBlock] = []
             turn = page_turn(lines)
             for group in group_lines(lines, turn):
                 text = lines_to_text(group, turn)
                 if not text:
                     continue
-                blocks.append(ParsedBlock(
+                page_blocks.append(ParsedBlock(
                     type="text", text=text, page=page,
                     bbox=merge_line_bboxes(group),
                     confidence=1.0, method=self.method,
@@ -73,13 +98,29 @@ class PdfTextLayerStrategy(Strategy):
                         page_size=layer.page_sizes.get(page), page_rotation=turn,
                     ),
                 ))
+            # Таблица встаёт перед первым абзацем, который начинается ниже
+            # её верхнего края. Порядок абзацев слоя не трогается: в нём
+            # уже учтены колонки и поворот листа.
+            for box, rows in page_tables:
+                at = next((i for i, b in enumerate(page_blocks)
+                           if b.type == "text" and b.bbox[1] >= box[1]), len(page_blocks))
+                page_blocks.insert(at, text_layer_route.table_block(page, box, rows, self.method))
+            blocks.extend(page_blocks)
 
         if not blocks:
             raise ValueError("Текстовый слой пуст")
 
+        extra = {}
+        if route is not None:
+            extra["confirmed_blank_pages"] = list(route.blank_pages)
+            logger.info(
+                "Маршрут по слою для %s: таблиц %d, пустых страниц %d",
+                context.uri, sum(len(v) for v in tables.values()), len(route.blank_pages),
+            )
+
         return self.build_result(
             blocks, source_kind="vector_pdf", page_count=layer.page_count,
-            text_layer_chars=layer.char_counts_by_page(),
+            text_layer_chars=layer.char_counts_by_page(), **extra,
         )
 
 
