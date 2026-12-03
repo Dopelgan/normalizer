@@ -301,7 +301,8 @@ def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None,
             return mineru("без текста, но с графикой", drawing_signal=len(drawings) > _BLANK_MAX_PATHS)
         return PageVerdict(page_no, ROUTE_BLANK, "пустая", False, signals), []
 
-    tables = _tables(page, width, height)
+    cells: List[Tuple[List[float], List[List[float]]]] = []
+    tables = _tables(page, width, height, cells)
     boxes = [box for box, _ in tables]
     drawing_signals = (getattr(drawing, "signals", None) or {}) if drawing is not None else {}
     if paged:
@@ -358,8 +359,13 @@ def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None,
         # хуже MinerU (замер оператора 03.12 — потеря слов на таких
         # страницах). Документ здесь всё равно делится, и такая страница
         # уходит в MinerU; в сомнении — тоже.
-        if tables or _ruled_grid(drawings):
-            return mineru("таблица", needs_layout=True)
+        if tables:
+            # Таблица из файла годится, только если весь её текст попал в
+            # ячейки: строка мимо ячеек выпала бы из выдачи.
+            if not _tables_complete(page, cells):
+                return mineru("таблица не вся в ячейках", needs_layout=True)
+        elif _ruled_grid(drawings):
+            return mineru("сетка линий без таблицы", needs_layout=True)
         formula = _formula_signals(page)
         if formula:
             signals["formula"] = formula
@@ -419,7 +425,7 @@ def page_route_unsafe(signals: Dict[str, Any]) -> bool:
 
 
 # ===========================================================================
-# Постраничный маршрут: картинки
+# Постраничный маршрут: картинки и полнота таблиц
 # ===========================================================================
 
 # Картинка на стольких страницах документа (или на такой доле) — логотип
@@ -501,6 +507,28 @@ def _overlaps(a: Sequence[float], b: Sequence[float]) -> bool:
     """Рамки в долях страницы пересекаются (касание краем не в счёт)."""
     eps = 0.001
     return a[0] < b[2] - eps and b[0] < a[2] - eps and a[1] < b[3] - eps and b[1] < a[3] - eps
+
+
+def _tables_complete(page: Any, cells: Sequence[Tuple[List[float], List[List[float]]]]) -> bool:
+    """Каждая строчка текста с центром в рамке таблицы лежит в её ячейке."""
+    try:
+        spans = [span for block in page.get_text("dict").get("blocks", ())
+                 for line in block.get("lines", ()) for span in line.get("spans", ())
+                 if (span.get("text") or "").strip()]
+    except Exception:  # noqa: BLE001 — не прочитали: в сомнении MinerU
+        return False
+    for bbox, table_cells in cells:
+        if not table_cells:
+            return False
+        for span in spans:
+            x0, y0, x1, y1 = span["bbox"]
+            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            if not (bbox[0] <= cx <= bbox[2] and bbox[1] <= cy <= bbox[3]):
+                continue
+            if not any(c[0] <= cx <= c[2] and c[1] <= cy <= c[3] for c in table_cells):
+                return False
+    return True
+
 
 
 # Признаки формулы (только для LADDER_PAGE_ROUTE).
@@ -674,8 +702,12 @@ def _text_signals(lines: Sequence[Any], excluded) -> Dict[str, int]:
 # Таблицы из векторной сетки
 # ===========================================================================
 
-def _tables(page: Any, width: float, height: float) -> List[Tuple[List[float], List[List[str]]]]:
-    """Таблицы с линейной сеткой: [(рамка в долях страницы, строки)]."""
+def _tables(page: Any, width: float, height: float,
+            cells: Optional[list] = None) -> List[Tuple[List[float], List[List[str]]]]:
+    """
+    Таблицы с линейной сеткой: [(рамка в долях страницы, строки)]. В
+    `cells`, если передан, — (рамка, ячейки) каждой таблицы в пунктах.
+    """
     if not hasattr(page, "find_tables"):
         return []
     try:
@@ -697,6 +729,8 @@ def _tables(page: Any, width: float, height: float) -> List[Tuple[List[float], L
         if (bbox[2] - bbox[0]) > _FRAME_TABLE_SHARE and (bbox[3] - bbox[1]) > _FRAME_TABLE_SHARE:
             continue
         tables.append((bbox, rows))
+        if cells is not None:
+            cells.append((list(table.bbox), [list(c) for c in (table.cells or ()) if c]))
     return tables
 
 

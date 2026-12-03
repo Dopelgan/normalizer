@@ -572,7 +572,7 @@ def all_verdicts(data):
 
 class TestPageRouteRules:
     @pytest.mark.parametrize("draw, reason", [
-        (lambda page: _grid_page(page), "table"),
+        (lambda page: _empty_grid_page(page), "grid_no_table"),
         (_formula_font, "formula"),
         (_math_symbols, "formula"),
         (_scripts, "formula"),
@@ -614,6 +614,42 @@ def _grid_page(page):
 
     _text(page, rows=12)
     _grid(page)
+
+
+def _empty_grid_page(page):
+    """Сетка линий без текста в клетках: find_tables таблицы не даёт."""
+    _text(page, rows=12)
+    for k in range(5):
+        page.draw_line((60, 300 + k * 24), (420, 300 + k * 24))
+        page.draw_line((60 + k * 90, 300), (60 + k * 90, 396))
+
+
+class FakeTextPage:
+    def __init__(self, spans):
+        self.spans = spans
+
+    def get_text(self, kind):
+        return {"blocks": [{"lines": [{"spans": [{"text": "x", "bbox": b} for b in self.spans]}]}]}
+
+
+class TestTableCompleteness:
+    def test_table_with_all_text_in_cells_stays_on_text_layer(self, flags_on):
+        verdict = page_verdict(one_page(_grid_page))
+        assert verdict.route == "text" and verdict.signals["tables"] == 1
+
+    def test_incomplete_table_goes_to_mineru(self, flags_on, monkeypatch):
+        monkeypatch.setattr(text_layer_route, "_tables_complete", lambda page, cells: False)
+        verdict = page_verdict(one_page(_grid_page))
+        assert verdict.route == "mineru"
+        assert page_route.reason_code(verdict.reason) == "table_incomplete"
+
+    def test_span_outside_any_cell_is_incomplete(self):
+        table = ([0, 0, 100, 100], [[0, 0, 50, 50], [50, 0, 100, 50], [0, 50, 50, 100]])
+        assert text_layer_route._tables_complete(FakeTextPage([[10, 10, 20, 20], [200, 200, 210, 210]]), [table])
+        assert not text_layer_route._tables_complete(FakeTextPage([[60, 60, 80, 80]]), [table])
+
+    def test_table_without_cells_is_incomplete(self):
+        assert not text_layer_route._tables_complete(FakeTextPage([]), [([0, 0, 1, 1], [])])
 
 
 class TestReportAgreesWithRouter:
