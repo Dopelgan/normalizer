@@ -61,10 +61,14 @@ class PdfTextLayerStrategy(Strategy):
         # подошёл — уровень прежний.
         route = None
         tables: dict = {}
+        image_blocks: dict = {}
         if text_layer_route.enabled():
             route = text_layer_route.verdict(context)
             if route.eligible:
                 tables = route.tables
+                # Текст штампов и подписей (OCR по вырезу; только при
+                # LADDER_PAGE_ROUTE, иначе пусто).
+                image_blocks = route.image_blocks
             else:
                 logger.info("Маршрут по слою не взят для %s: %s", context.uri, route.reason)
                 route = None
@@ -74,6 +78,7 @@ class PdfTextLayerStrategy(Strategy):
             if layer.overlay_only(page):
                 continue
             blocks.extend(self.page_blocks(layer, page, tables.get(page, [])))
+            blocks.extend(block.model_copy(deep=True) for block in image_blocks.get(page, ()))
 
         if not blocks:
             raise ValueError("Текстовый слой пуст")

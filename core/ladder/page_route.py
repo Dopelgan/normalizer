@@ -229,6 +229,8 @@ def run(context: DocumentContext, page_plan: PagePlan, parse_subset) -> ParseRes
     text_blocks = []
     for page in page_plan.text_pages:
         text_blocks.extend(reader.page_blocks(layer, page, verdict.tables.get(page, [])))
+        # Текст штампов и подписей страницы — отдельными блоками после слоя.
+        text_blocks.extend(block.model_copy(deep=True) for block in verdict.image_blocks.get(page, ()))
 
     # Страница целиком либо из слоя, либо из MinerU: устойчивая сортировка
     # по номеру страницы сохраняет порядок блоков внутри страницы.

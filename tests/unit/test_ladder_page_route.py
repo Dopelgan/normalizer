@@ -94,6 +94,21 @@ def run(data):
 
 
 @pytest.fixture(autouse=True)
+def stamp_ocr_unavailable(monkeypatch):
+    """
+    OCR штампа по умолчанию не работает: страница со штампом идёт в MinerU,
+    и тесты не зависят от Tesseract в окружении. Тесты штампа подменяют
+    `_crop_ocr` сами.
+    """
+    def unavailable(image):
+        raise RuntimeError("OCR недоступен в тесте")
+
+    from core.ladder import text_layer_route as route
+
+    monkeypatch.setattr(route, "_crop_ocr", unavailable)
+
+
+@pytest.fixture(autouse=True)
 def mineru_up(monkeypatch):
     monkeypatch.setattr(MinerUParserProvider, "is_available", classmethod(lambda cls: True))
 
@@ -125,7 +140,7 @@ class TestMixedDocument:
         routes = result.ladder["page_routes"]
         assert routes["1"] == "text" and routes["5"] == "text"
         assert routes["2"].startswith("mineru:")
-        assert routes["3"].startswith("mineru:") and routes["4"].startswith("mineru:image")
+        assert routes["3"].startswith("mineru:") and routes["4"] == "mineru:stamp_ocr_failed"
         # MinerU получил одним запросом только три страницы.
         ((uri, sent),) = stub.calls
         assert uri != "documents/x"
@@ -580,7 +595,6 @@ class TestPageRouteRules:
         (_weak_drawing_few_chars, "drawing"),
         (_large_image, "image_large"),
         (_image_under_text, "image_under_text"),
-        (_stamp_image, "image_stamp"),
     ])
     def test_goes_to_mineru(self, flags_on, draw, reason):
         verdict = page_verdict(one_page(draw))
@@ -696,6 +710,7 @@ class TestReportReasons:
         documents = [
             {"file": "a", "pages": [{}, {}, {}], "page_route_pages": [
                 page(1, "text", "текст", images_repeated=1),
+                page(4, "text", "текст", stamp_ocr="ok"),
                 page(2, "mineru", "картинка крупнее штампа"),
                 page(3, "mineru", "картинка крупнее штампа"),
             ]},
@@ -710,4 +725,37 @@ class TestReportReasons:
         assert totals["mineru_reasons_documents"] == {
             "image_large": 1, "drawing": 1, "formula": 1, "whole_document": 1}
         assert totals["pages_kept_repeated_image"] == 1
-        assert totals["pages_kept_stamp_ocr"] == 0
+        assert totals["pages_kept_stamp_ocr"] == 1
+
+
+class TestStampOcr:
+    def test_stamp_is_read_and_page_stays_on_text_layer(self, flags_on, monkeypatch):
+        monkeypatch.setattr(text_layer_route, "_crop_ocr", lambda image: "ВЕРНО  Иванов")
+        verdict = all_verdicts(one_page(_stamp_image))
+        page = verdict.pages[0]
+        assert page.route == "text" and page.signals["stamp_ocr"] == "ok"
+        (block,) = verdict.image_blocks[1]
+        assert block.text == "ВЕРНО Иванов" and block.method == "image_ocr" and block.page == 1
+
+    def test_stamp_block_reaches_output(self, flags_on, monkeypatch):
+        monkeypatch.setattr(text_layer_route, "_crop_ocr", lambda image: "ВЕРНО Иванов")
+        result, stub, _ = run(one_page(_stamp_image))
+        assert not stub.calls
+        stamp = [b for b in result.blocks if b.method == "image_ocr"]
+        assert [b.text for b in stamp] == ["ВЕРНО Иванов"]
+        assert result.blocks[-1].method == "image_ocr"
+
+    def test_ocr_failure_sends_page_to_mineru(self, flags_on, monkeypatch):
+        def broken(image):
+            raise RuntimeError("Tesseract process timeout")
+
+        monkeypatch.setattr(text_layer_route, "_crop_ocr", broken)
+        page = all_verdicts(one_page(_stamp_image)).pages[0]
+        assert page.route == "mineru" and page.signals["stamp_ocr"] == "failed"
+        assert page_route.reason_code(page.reason) == "stamp_ocr_failed"
+
+    def test_stamp_image_without_page_route_keeps_old_rule(self, monkeypatch):
+        monkeypatch.setattr(settings, "LADDER_TEXT_LAYER_ROUTE", True)
+        monkeypatch.setattr(settings, "LADDER_PAGE_ROUTE", False)
+        verdict = all_verdicts(one_page(_stamp_image))
+        assert verdict.pages[0].route == "mineru" and not verdict.image_blocks

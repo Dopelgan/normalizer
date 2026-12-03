@@ -146,6 +146,9 @@ class RouteVerdict:
     pages: List[PageVerdict] = field(default_factory=list)
     # Таблицы с линейной сеткой: страница -> [(рамка в долях страницы, строки)].
     tables: Dict[int, List[Tuple[List[float], List[List[str]]]]] = field(default_factory=dict)
+    # Постраничный маршрут: текст штампов и подписей страниц по слою,
+    # прочитанный OCR по вырезу картинки (страница -> блоки).
+    image_blocks: Dict[int, List[ParsedBlock]] = field(default_factory=dict)
 
     @property
     def text_pages(self) -> List[int]:
@@ -229,6 +232,7 @@ def _analyse(context: DocumentContext, drawing: Dict[int, Any]) -> RouteVerdict:
         return RouteVerdict(False, "файл не открылся")
     verdicts: List[PageVerdict] = []
     tables: Dict[int, List[Tuple[List[float], List[List[str]]]]] = {}
+    image_blocks: Dict[int, List[ParsedBlock]] = {}
     paged = bool(settings.LADDER_PAGE_ROUTE)
     try:
         repeated = _repeated_images(document, pages) if paged else None
@@ -236,6 +240,17 @@ def _analyse(context: DocumentContext, drawing: Dict[int, Any]) -> RouteVerdict:
             try:
                 page_verdict, page_tables = analyse_page(
                     document[page_no - 1], page_no, layer, drawing.get(page_no), repeated)
+                stamps = page_verdict.signals.get("stamps") if page_verdict.route == ROUTE_TEXT else None
+                if paged and stamps:
+                    try:
+                        image_blocks[page_no] = _stamp_blocks(document[page_no - 1], page_no, stamps)
+                        page_verdict.signals["stamp_ocr"] = "ok"
+                    except Exception as exc:  # noqa: BLE001 — штамп не прочитан: страница в MinerU
+                        logger.warning("OCR штампа стр. %d не удался: %s", page_no, exc)
+                        page_verdict.signals["stamp_ocr"] = "failed"
+                        page_verdict, page_tables = PageVerdict(
+                            page_no, ROUTE_MINERU, "штамп не распознан", False,
+                            page_verdict.signals, needs_layout=True), []
             except Exception as exc:  # noqa: BLE001 — непонятная страница идёт в MinerU
                 page_verdict, page_tables = PageVerdict(
                     page_no, ROUTE_MINERU, f"страница не разобрана: {type(exc).__name__}",
@@ -254,11 +269,11 @@ def _analyse(context: DocumentContext, drawing: Dict[int, Any]) -> RouteVerdict:
             + (f" (и ещё {len(to_mineru) - 1} стр.)" if len(to_mineru) > 1 else ""),
             # Таблицы текстовых страниц нужны и здесь: их читает
             # постраничный маршрут (`page_route`).
-            verdicts, tables,
+            verdicts, tables, image_blocks,
         )
     if not any(v.route == ROUTE_TEXT for v in verdicts):
         return RouteVerdict(False, "ни одной страницы с текстом", verdicts)
-    return RouteVerdict(True, "", verdicts, tables)
+    return RouteVerdict(True, "", verdicts, tables, image_blocks)
 
 
 # ===========================================================================
@@ -284,7 +299,8 @@ def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None,
     signals["image_share"], signals["image_px"] = image
     if paged:
         # Постраничный маршрут: логотипы, повторённые по документу, и
-        # мелкие украшения не в счёт, остальное — MinerU.
+        # мелкие украшения не в счёт; штамп и подпись читаются OCR по
+        # вырезу (`_stamp_blocks`), остальное — MinerU.
         blocking = _sort_images(page, width, height, layer.lines(page_no), repeated or set(), signals)
         if blocking:
             return mineru(blocking)
@@ -425,7 +441,7 @@ def page_route_unsafe(signals: Dict[str, Any]) -> bool:
 
 
 # ===========================================================================
-# Постраничный маршрут: картинки и полнота таблиц
+# Постраничный маршрут: картинки, штампы, полнота таблиц
 # ===========================================================================
 
 # Картинка на стольких страницах документа (или на такой доле) — логотип
@@ -434,6 +450,9 @@ _REPEATED_MIN_PAGES = 3
 _REPEATED_MIN_SHARE = 0.3
 # Штамп или подпись: меньше этой доли страницы и не под текстом слоя.
 _STAMP_MAX_SHARE = 0.15
+_STAMP_OCR_DPI = 300
+_STAMP_OCR_TIMEOUT_S = 30
+IMAGE_OCR_METHOD = "image_ocr"
 
 
 def _image_keys(info: Dict[str, Any]) -> List[Tuple[str, str]]:
@@ -463,7 +482,7 @@ def _sort_images(page: Any, width: float, height: float, lines: Sequence[Any],
                  repeated: set, signals: Dict[str, Any]) -> str:
     """
     Картинки страницы при постраничном маршруте. Пишет в `signals` счёт
-    повторённых и мелких;
+    повторённых, мелких и штампов (`stamps` — рамки в долях страницы);
     `image_share`/`image_px` — по картинкам, которые не пропущены. Возвращает
     причину для MinerU или пустую строку.
     """
@@ -492,9 +511,8 @@ def _sort_images(page: Any, width: float, height: float, lines: Sequence[Any],
         elif any(_overlaps(line.bbox, box) for line in lines):
             reason = reason or "картинка под текстом"
         else:
-            # Штамп или подпись: текст в нём слой не прочтёт — MinerU.
             stamps.append([round(v, 4) for v in box])
-            reason = reason or "картинка размером со штамп"
+            continue
         top_share, top_px = max(top_share, round(min(1.0, share), 4)), max(top_px, w_px, h_px)
     signals.update(counts)
     signals["image_share"], signals["image_px"] = top_share, top_px
@@ -529,6 +547,40 @@ def _tables_complete(page: Any, cells: Sequence[Tuple[List[float], List[List[flo
                 return False
     return True
 
+
+def _crop_ocr(image: Any) -> str:
+    """
+    Текст выреза: Tesseract с моделями OCR конвейера (каталог ГОСТ,
+    `ocr_model`). Сбой и таймаут — исключение: страница уйдёт в MinerU.
+    """
+    import pytesseract
+
+    from core.providers import ocr_model
+
+    return pytesseract.image_to_string(
+        image, lang=ocr_model.languages("rus+eng"),
+        config=f"--psm 6{ocr_model.tessdata_option()}", timeout=_STAMP_OCR_TIMEOUT_S,
+    )
+
+
+def _stamp_blocks(page: Any, page_no: int, stamps: Sequence[Sequence[float]]) -> List[ParsedBlock]:
+    """Блоки текста штампов и подписей страницы, по блоку на картинку."""
+    import fitz
+    from PIL import Image
+
+    width, height = float(page.rect.width), float(page.rect.height)
+    blocks: List[ParsedBlock] = []
+    for box in stamps:
+        clip = fitz.Rect(box[0] * width, box[1] * height, box[2] * width, box[3] * height)
+        pix = page.get_pixmap(clip=clip, dpi=_STAMP_OCR_DPI, alpha=False)
+        image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        text = " ".join((_crop_ocr(image) or "").split())
+        if text:
+            blocks.append(ParsedBlock(
+                type="text", text=text, page=page_no, bbox=list(box),
+                confidence=0.5, confidence_known=False, is_fallback=True, method=IMAGE_OCR_METHOD,
+            ))
+    return blocks
 
 
 # Признаки формулы (только для LADDER_PAGE_ROUTE).
