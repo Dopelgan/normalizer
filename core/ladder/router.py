@@ -560,6 +560,10 @@ class LadderRouter:
         }
         if fast_cut:
             best.ladder["fast_pass"] = _fast_pass_report(fast_cut, fast_skipped)
+        if getattr(context, "page_route_result", None) is best:
+            # Постраничный маршрут (LADDER_PAGE_ROUTE): какая страница из
+            # слоя, какая из MinerU. Попадает в запись кэша вместе с отчётом.
+            best.ladder["page_routes"] = dict(context.page_routes or {})
         if reserve is not None:
             best.ladder["drawing_deferred"] = {
                 "reserve_strategy": reserve.parser_name,

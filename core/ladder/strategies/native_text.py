@@ -73,32 +73,7 @@ class PdfTextLayerStrategy(Strategy):
         for page in sorted(layer.pages):
             if layer.overlay_only(page):
                 continue
-            page_tables = tables.get(page, [])
-            lines = [line for line in layer.lines(page) if line.char_count()
-                     and not any(text_layer_route.inside(line.bbox, box) for box, _ in page_tables)]
-            page_blocks: List[ParsedBlock] = []
-            turn = page_turn(lines)
-            for group in group_lines(lines, turn):
-                text = lines_to_text(group, turn)
-                if not text:
-                    continue
-                page_blocks.append(ParsedBlock(
-                    type="text", text=text, page=page,
-                    bbox=merge_line_bboxes(group),
-                    confidence=1.0, method=self.method,
-                    **recognition_lines.fields(
-                        group, recognition_lines.SOURCE_TEXT_LAYER, exact=True,
-                        page_size=layer.page_sizes.get(page), page_rotation=turn,
-                    ),
-                ))
-            # Таблица встаёт перед первым абзацем, который начинается ниже
-            # её верхнего края. Порядок абзацев слоя не трогается: в нём
-            # уже учтены колонки и поворот листа.
-            for box, rows in page_tables:
-                at = next((i for i, b in enumerate(page_blocks)
-                           if b.type == "text" and b.bbox[1] >= box[1]), len(page_blocks))
-                page_blocks.insert(at, text_layer_route.table_block(page, box, rows, self.method))
-            blocks.extend(page_blocks)
+            blocks.extend(self.page_blocks(layer, page, tables.get(page, [])))
 
         if not blocks:
             raise ValueError("Текстовый слой пуст")
@@ -116,6 +91,38 @@ class PdfTextLayerStrategy(Strategy):
             text_layer_chars=layer.char_counts_by_page(), **extra,
         )
 
+
+    def page_blocks(self, layer, page: int, page_tables) -> List[ParsedBlock]:
+        """
+        Блоки одной страницы из слоя: абзацы и таблицы с линейной сеткой.
+        Его же зовёт постраничный маршрут (LADDER_PAGE_ROUTE) для страниц,
+        которые идут по слою, когда остальные читает MinerU.
+        """
+        lines = [line for line in layer.lines(page) if line.char_count()
+                 and not any(text_layer_route.inside(line.bbox, box) for box, _ in page_tables)]
+        page_blocks: List[ParsedBlock] = []
+        turn = page_turn(lines)
+        for group in group_lines(lines, turn):
+            text = lines_to_text(group, turn)
+            if not text:
+                continue
+            page_blocks.append(ParsedBlock(
+                type="text", text=text, page=page,
+                bbox=merge_line_bboxes(group),
+                confidence=1.0, method=self.method,
+                **recognition_lines.fields(
+                    group, recognition_lines.SOURCE_TEXT_LAYER, exact=True,
+                    page_size=layer.page_sizes.get(page), page_rotation=turn,
+                ),
+            ))
+        # Таблица встаёт перед первым абзацем, который начинается ниже
+        # её верхнего края. Порядок абзацев слоя не трогается: в нём
+        # уже учтены колонки и поворот листа.
+        for box, rows in page_tables:
+            at = next((i for i, b in enumerate(page_blocks)
+                       if b.type == "text" and b.bbox[1] >= box[1]), len(page_blocks))
+            page_blocks.insert(at, text_layer_route.table_block(page, box, rows, self.method))
+        return page_blocks
 
 class DocxStrategy(Strategy):
     """

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 import logging
 from typing import Any, Dict, Optional
 
@@ -22,6 +23,7 @@ import requests
 
 from core import filetypes, outage
 from core.config import settings
+from core.ladder import page_route
 from core.ladder.base import Strategy
 from core.ladder.context import SOURCE_RASTER, DocumentContext
 from core.models.parse_result import ParsedBlock, ParseResult
@@ -157,7 +159,12 @@ class LayoutStrategy(Strategy):
             # Сюда без сервиса доходит только растр под PARSE_REQUEUE_ON_OUTAGE
             # (`applicable`): документ в очередь (ServiceOutage).
             outage.mineru_down("сервис помечен недоступным")
-        if prefetched is None:
+        # Постраничный маршрут (LADDER_PAGE_ROUTE): в MinerU уходят только
+        # страницы, которые слой не прочтёт; остальные — из слоя.
+        page_plan = page_route.plan(context) if prefetched is None else None
+        if page_plan is not None:
+            result = page_route.run(context, page_plan, self.provider.parse)
+        elif prefetched is None:
             result = self.provider.parse(context.uri, context.file_type, context.metadata)
         else:
             result = self.provider.parse(
@@ -244,7 +251,15 @@ class RestoreThenLayoutStrategy(Strategy):
             uri=uri, file_type=file_type, metadata=context.metadata,
             storage=context.storage, data=restored,
         )
-        result = self.layout.run(restored_context)
+        try:
+            result = self.layout.run(restored_context)
+        finally:
+            # Выправленный растр нужен только на время разбора: прежде он
+            # оставался в хранилище навсегда.
+            try:
+                context.storage.delete_file(uri)
+            except Exception as exc:  # noqa: BLE001 — неудаление не роняет разбор
+                logger.warning("Выправленный файл %s не удалён: %s", uri, exc)
         for block in result.blocks:
             block.method = self.method
         result.parser_name = self.name
@@ -292,11 +307,15 @@ class RestoreThenLayoutStrategy(Strategy):
     def _store(context: DocumentContext, data: bytes, file_type: str = "png") -> str:
         """
         Выправленный растр кладётся рядом с ассетами: парсер читает файл из
-        хранилища по URI, а не принимает байты.
+        хранилища по URI, а не принимает байты. Путь свой у каждой задачи
+        (каталог ассетов документа и случайный суффикс): после разбора файл
+        удаляется, и общий путь по хешу удалил бы вход второй задачи с тем
+        же файлом, пока MinerU его читает.
         """
         digest = hashlib.sha256(data).hexdigest()[:16]
-        prefix = settings.ASSETS_PREFIX.rstrip("/")
-        uri = f"{prefix}/restored/{digest}.{file_type}"
+        prefix = ((context.metadata or {}).get("asset_prefix")
+                  or settings.ASSETS_PREFIX).rstrip("/")
+        uri = f"{prefix}/restored/{digest}-{uuid.uuid4().hex}.{file_type}"
         context.storage.write_file(uri, data)
         return uri
 

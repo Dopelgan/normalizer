@@ -97,6 +97,10 @@ class DocumentContext:
         # их снимает классификация, а маршрут по текстовому слою
         # (`text_layer_route`) читает признаки листа, не считая их заново.
         self.drawing_verdicts: Optional[Dict[int, Any]] = None
+        # Постраничный маршрут (`page_route`): результат уровня 5, собранный
+        # по страницам, и маршрут каждой страницы — для отчёта лестницы.
+        self.page_route_result: Any = None
+        self.page_routes: Optional[Dict[str, str]] = None
         self._type_resolved = False
         self.type_mismatch: Optional[str] = None
         # Страницы, которые уровень 4 не читает: крупные листы быстрого

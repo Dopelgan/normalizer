@@ -103,7 +103,7 @@ KEY_SETTINGS: Tuple[str, ...] = (
     "LADDER_MIN_REMAINING", "LADDER_PARALLEL_LAYOUT", "LADDER_SCORE_THRESHOLD",
     "LADDER_SKIP_OCR_ON_TEXT_LAYER", "LADDER_STRUCTURE_OVER_LENGTH",
     # Маршрут по текстовому слою (03.12): в ключе только включённым (WHEN_ON).
-    "LADDER_TEXT_LAYER_ROUTE", "LADDER_TEXT_LAYER_ROUTE_IMAGE_PX",
+    "LADDER_PAGE_ROUTE", "LADDER_TEXT_LAYER_ROUTE", "LADDER_TEXT_LAYER_ROUTE_IMAGE_PX",
     "LADDER_TEXT_LAYER_ROUTE_IMAGE_SHARE",
     "MAX_IMAGE_PIXELS",
     "MINERU_BACKEND", "MINERU_DEFAULT_LANG", "MINERU_ENDPOINT", "MINERU_TIMEOUT",
@@ -285,7 +285,11 @@ WHEN_ON: Dict[str, Tuple[str, ...]] = {
     # Цифровой PDF без MinerU (03.12): с выключенным флагом ключ прежний.
     "LADDER_TEXT_LAYER_ROUTE": (
         "LADDER_TEXT_LAYER_ROUTE", "LADDER_TEXT_LAYER_ROUTE_IMAGE_PX", "LADDER_TEXT_LAYER_ROUTE_IMAGE_SHARE",
+        # Без маршрута по слою постраничный не действует — и в ключе его нет.
+        "LADDER_PAGE_ROUTE",
     ),
+    # Постраничный маршрут (03.12): в ключе только включённым.
+    "LADDER_PAGE_ROUTE": ("LADDER_PAGE_ROUTE",),
 }
 
 

@@ -242,7 +242,9 @@ def _analyse(context: DocumentContext, drawing: Dict[int, Any]) -> RouteVerdict:
         return RouteVerdict(
             False, f"стр. {first.page}: {first.reason}"
             + (f" (и ещё {len(to_mineru) - 1} стр.)" if len(to_mineru) > 1 else ""),
-            verdicts,
+            # Таблицы текстовых страниц нужны и здесь: их читает
+            # постраничный маршрут (`page_route`).
+            verdicts, tables,
         )
     if not any(v.route == ROUTE_TEXT for v in verdicts):
         return RouteVerdict(False, "ни одной страницы с текстом", verdicts)
@@ -321,6 +323,11 @@ def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None) -> Tu
         # ни одного, даже слабого, признака чертежа и текст преобладает.
         signals["drawing_score"] = getattr(drawing, "score", None)
         if weak or text["free_chars"] < _TEXT_DOMINANT_CHARS:
+            return mineru("детектор чертежей", drawing_signal=True)
+        if settings.LADDER_PAGE_ROUTE:
+            # Постраничный маршрут: такой лист из слоя не получит ни блока
+            # чертежа, ни полей `_apply_vector_drawings` разбора MinerU.
+            # Отдать его MinerU ценой одной страницы дешевле, чем потерять.
             return mineru("детектор чертежей", drawing_signal=True)
     if weak:
         signals["weak"] = weak
