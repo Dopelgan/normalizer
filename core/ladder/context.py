@@ -93,6 +93,10 @@ class DocumentContext:
         self._layer: Optional[TextLayer] = None
         self._layer_loaded = False
         self._classification: Optional[Classification] = None
+        # Вердикты детектора чертежей по страницам PDF (`vector_drawing`):
+        # их снимает классификация, а маршрут по текстовому слою
+        # (`text_layer_route`) читает признаки листа, не считая их заново.
+        self.drawing_verdicts: Optional[Dict[int, Any]] = None
         self._type_resolved = False
         self.type_mismatch: Optional[str] = None
         # Страницы, которые уровень 4 не читает: крупные листы быстрого
@@ -318,6 +322,7 @@ def _classify_pdf(context: DocumentContext) -> Classification:
     signals: Dict[str, Any] = {}
 
     verdicts = detect_drawing_pages(context.data)
+    context.drawing_verdicts = verdicts
     drawing_pages = [p for p, v in verdicts.items() if v.is_drawing]
     signals["drawing_pages"] = drawing_pages
     signals["page_count"] = len(verdicts)
