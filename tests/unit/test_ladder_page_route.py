@@ -62,10 +62,18 @@ class MinerUStub:
                            page_count=document.page_count, confirmed_blank_pages=[])
 
 
-def mixed_document():
-    """Стр. 1 — текст с таблицей, 2 — чертёж, 3 — скан, 4 — штамп ЭП, 5 — текст."""
+def prose_pdf(pages=1):
+    """Сплошная проза без таблиц и формул."""
     document = fitz.open()
-    for part in (table_pdf(), drawing_pdf(), scan_pdf(), stamp_pdf()):
+    for _ in range(pages):
+        _text(document.new_page(), rows=30)
+    return document.tobytes()
+
+
+def mixed_document():
+    """Стр. 1 — текст, 2 — чертёж, 3 — скан, 4 — штамп ЭП, 5 — текст."""
+    document = fitz.open()
+    for part in (prose_pdf(), drawing_pdf(), scan_pdf(), stamp_pdf()):
         source = fitz.open(stream=part, filetype="pdf")
         document.insert_pdf(source, from_page=0, to_page=0)
     page = document.new_page()
@@ -114,8 +122,10 @@ class TestMixedDocument:
         plan = page_route.plan(context)
         assert plan.text_pages == [1, 5]
         assert plan.mineru_pages == [2, 3, 4]
-        assert result.ladder["page_routes"] == {
-            "1": "text", "2": "mineru", "3": "mineru", "4": "mineru", "5": "text"}
+        routes = result.ladder["page_routes"]
+        assert routes["1"] == "text" and routes["5"] == "text"
+        assert routes["2"].startswith("mineru:")
+        assert routes["3"].startswith("mineru:") and routes["4"] == "mineru:image"
         # MinerU получил одним запросом только три страницы.
         ((uri, sent),) = stub.calls
         assert uri != "documents/x"
@@ -131,7 +141,6 @@ class TestMixedDocument:
         methods = {b.page: b.method for b in result.blocks}
         assert methods[1] == "text_layer" and methods[5] == "text_layer"
         assert {methods[2], methods[3], methods[4]} == {"mineru_ocr"}
-        assert any(b.type == "table" and b.page == 1 for b in result.blocks)
         assert set(result.text_layer_chars) == {1, 2, 3, 4, 5}
 
     def test_citation_points_to_original_page(self, flags_on):
@@ -159,7 +168,7 @@ class TestMixedDocument:
 
 class TestOtherDocuments:
     def test_all_text_document_does_not_split(self, flags_on):
-        result, stub, _ = run(table_pdf())
+        result, stub, _ = run(prose_pdf(pages=2))
         assert stub.calls == [] and "page_routes" not in result.ladder
 
     def test_all_drawing_document_goes_whole(self, flags_on):
@@ -263,6 +272,16 @@ def text_page():
     return document.tobytes()
 
 
+class SheetStub(MinerUStub):
+    """MinerU, вернувший лист картинкой: у результата есть структура."""
+
+    def parse(self, uri, file_type, metadata=None):
+        result = super().parse(uri, file_type, metadata)
+        for page in {b.page for b in result.blocks}:
+            result.blocks.append(ParsedBlock(type="image", page=page, image_ref="assets/x.png"))
+        return result
+
+
 class TestDemotedDrawingSheet:
     def test_framed_sheet_with_dense_text_goes_to_mineru(self, flags_on):
         # Лист в рамке со штампом, плотным текстом и мелким эскизом: прежний
@@ -272,11 +291,11 @@ class TestDemotedDrawingSheet:
         for k in range(6):
             page.draw_line((400 + k * 10, 600), (410 + k * 10, 600))
         sheet = document.tobytes()
-        data = concat(table_pdf(), sheet, text_page())
-        result, context = run_with(data, MinerUStub(Storage()))
+        data = concat(prose_pdf(), sheet, text_page())
+        result, context = run_with(data, SheetStub(Storage()))
         assert context.drawing_verdicts[2].is_drawing
         assert page_route.plan(context).mineru_pages == [2]
-        assert result.ladder["page_routes"]["2"] == "mineru"
+        assert result.ladder["page_routes"]["2"] == "mineru:drawing"
 
 
 class TestSubsetFile:
@@ -450,3 +469,122 @@ class TestRestoredFilePerJob:
         assert errors == []
         assert len(set(seen)) == 2
         assert storage.files == {}
+
+
+
+# ------------------------------------------------- таблицы, формулы, картинки
+from core.ladder import text_layer_route  # noqa: E402
+
+
+def one_page(draw):
+    document = fitz.open()
+    page = document.new_page()
+    draw(page)
+    return document.tobytes()
+
+
+def page_verdict(data):
+    context = DocumentContext(uri="documents/x", file_type="pdf", metadata={},
+                              storage=Storage({"documents/x": data}), data=data)
+    return text_layer_route.analyse(context, context.drawing_verdicts).pages[0]
+
+
+def _prose(page):
+    _text(page, rows=40)
+
+
+def _formula_font(page):
+    _text(page, rows=30)
+    page.insert_text((60, 700), "a+b<=c", fontname="symb", fontsize=11)
+
+
+def _math_symbols(page):
+    _text(page, rows=30)
+    page.insert_text((60, 700), "x ± 2 × y ÷ 3 = 5 µm", fontsize=11)
+
+
+def _scripts(page):
+    _text(page, rows=30)
+    for row in range(3):
+        y = 640 + row * 20
+        page.insert_text((60, y), "E = mc", fontsize=11)
+        page.insert_text((96, y - 4), "2", fontsize=6)
+
+
+def _weak_drawing_many_chars(page):
+    _text(page, rows=45)
+    for k in range(10):
+        page.draw_line((300 + k * 8, 700), (330 + k * 8, 740))
+
+
+def _weak_drawing_few_chars(page):
+    page.insert_text((60, 60), "Scheme of the pump unit, general arrangement view", fontsize=11)
+    page.insert_text((60, 80), "Sheet 1 of 1, see notes on the next sheet", fontsize=11)
+    for k in range(10):
+        page.draw_line((300 + k * 8, 700), (330 + k * 8, 740))
+
+
+def _small_image(page):
+    _text(page, rows=30)
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 80, 80), False)
+    pix.clear_with(180)
+    page.insert_image(fitz.Rect(500, 780, 520, 800), pixmap=pix)
+
+
+class TestPageRouteRules:
+    @pytest.mark.parametrize("draw, reason", [
+        (lambda page: _grid_page(page), "table"),
+        (_formula_font, "formula"),
+        (_math_symbols, "formula"),
+        (_scripts, "formula"),
+        (_weak_drawing_many_chars, "drawing"),
+        (_weak_drawing_few_chars, "drawing"),
+        (_small_image, "image"),
+    ])
+    def test_goes_to_mineru(self, flags_on, draw, reason):
+        verdict = page_verdict(one_page(draw))
+        assert verdict.route == "mineru"
+        assert page_route.reason_code(verdict.reason) == reason
+
+    def test_plain_prose_stays_on_text_layer(self, flags_on):
+        assert page_verdict(one_page(_prose)).route == "text"
+
+    def test_whole_document_route_unchanged_without_page_route(self, monkeypatch):
+        monkeypatch.setattr(settings, "LADDER_TEXT_LAYER_ROUTE", True)
+        monkeypatch.setattr(settings, "LADDER_PAGE_ROUTE", False)
+        for draw in (_grid_page, _math_symbols, _scripts, _weak_drawing_many_chars, _small_image):
+            assert page_verdict(one_page(draw)).route == "text"
+
+
+def _grid_page(page):
+    from tests.unit.test_ladder_text_layer_route import _grid
+
+    _text(page, rows=12)
+    _grid(page)
+
+
+class TestReportAgreesWithRouter:
+    def test_same_per_page_decision(self, tmp_path, flags_on):
+        import importlib.util
+        from pathlib import Path
+
+        script = Path(__file__).resolve().parents[2] / "tools" / "textlayer_route_report.py"
+        spec = importlib.util.spec_from_file_location("textlayer_route_report", script)
+        report = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(report)
+        fixtures = {
+            "mixed": mixed_document(), "prose": prose_pdf(2),
+            "grid": one_page(_grid_page), "scripts": one_page(_scripts),
+            "weak": one_page(_weak_drawing_many_chars), "icon": one_page(_small_image),
+        }
+        for name, data in fixtures.items():
+            (tmp_path / f"{name}.pdf").write_bytes(data)
+            entry = report.report_one(tmp_path / f"{name}.pdf", None)
+            context = DocumentContext(uri="documents/x", file_type="pdf", metadata={},
+                                      storage=Storage({"documents/x": data}), data=data)
+            pages = text_layer_route.analyse(context, context.drawing_verdicts).pages
+            assert [(p["page"], p["route"]) for p in entry["page_route_pages"]] == \
+                [(p.page, p.route) for p in pages]
+            for page in pages:
+                if page.route == "text":
+                    assert not text_layer_route.page_route_unsafe(page.signals)

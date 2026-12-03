@@ -198,6 +198,14 @@ def analyse(context: DocumentContext, drawing: Optional[Dict[int, Any]]) -> Rout
     cached = getattr(context, "_text_layer_route", None)
     if cached is not None:
         return cached
+    if drawing is None:
+        # Вердикты чертежей снимает классификация; без них зона штампа и
+        # прежний детектор были бы не видны.
+        context.classification
+        cached = getattr(context, "_text_layer_route", None)
+        if cached is not None:
+            return cached
+        drawing = context.drawing_verdicts
     result = _analyse(context, drawing or {})
     try:
         context._text_layer_route = result
@@ -270,8 +278,7 @@ def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None) -> Tu
 
     image = _largest_image(page, width * height)
     signals["image_share"], signals["image_px"] = image
-    if (image[0] >= float(settings.LADDER_TEXT_LAYER_ROUTE_IMAGE_SHARE)
-            or image[1] >= int(settings.LADDER_TEXT_LAYER_ROUTE_IMAGE_PX)):
+    if image_over_limit(signals):
         return mineru("картинка, в которой может быть текст")
 
     drawings = page.get_drawings()
@@ -286,16 +293,27 @@ def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None) -> Tu
 
     tables = _tables(page, width, height)
     boxes = [box for box, _ in tables]
-    framed = bool(drawing is not None and (
-        (getattr(drawing, "signals", None) or {}).get("format_frame")
-        or int((getattr(drawing, "signals", None) or {}).get("title_block_lines") or 0) >= 3))
+    drawing_signals = (getattr(drawing, "signals", None) or {}) if drawing is not None else {}
+    paged = bool(settings.LADDER_PAGE_ROUTE)
+    if paged:
+        # Постраничный маршрут: зона штампа исключается только при рамке
+        # формата. Три линии в правом нижнем углу давал и сам эскиз — и его
+        # отрезки выпадали из счёта (выборка оператора 03.12).
+        framed = bool(drawing_signals.get("format_frame"))
+    else:
+        framed = bool(drawing_signals.get("format_frame")
+                      or int(drawing_signals.get("title_block_lines") or 0) >= 3)
     signals["frame"] = framed
     signals["tables"] = len(tables)
 
-    def excluded(x: float, y: float) -> bool:
+    def excluded(x: float, y: float, slanted: bool = False) -> bool:
         """Точка в долях страницы внутри таблицы или основной надписи."""
         if any(b[0] - 0.003 <= x <= b[2] + 0.003 and b[1] - 0.003 <= y <= b[3] + 0.003 for b in boxes):
             return True
+        if slanted and paged:
+            # Наклонных отрезков и кривых в сетке штампа нет: в его зоне это
+            # графика листа, и при постраничном маршруте она считается.
+            return False
         return framed and x >= 1 - _TITLE_BLOCK_W_PT / width and y >= 1 - _TITLE_BLOCK_H_PT / height
 
     geometry = _geometry(drawings, width, height, excluded)
@@ -303,17 +321,14 @@ def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None) -> Tu
     text = _text_signals(layer.lines(page_no), excluded)
     signals.update(text)
 
-    checks = (
-        ("наклонные отрезки и кривые", geometry["slanted"], _SLANTED),
-        ("короткие отрезки вне таблиц", geometry["short_ortho"], _SHORT_ORTHO),
-        ("размерные надписи отдельными строками", text["dim_lines"], _DIM_LINES),
-        ("размерные обозначения", text["dim_tokens"], _DIM_TOKENS),
-        ("повёрнутый текст", text["rotated_lines"], _ROTATED),
-    )
-    strong = [name for name, value, (hard, _) in checks if value >= hard]
-    weak = [name for name, value, (_, soft) in checks if value >= soft]
+    strong, weak = drawing_signal_names(signals)
     if strong:
         return mineru("признак чертежа: " + ", ".join(strong), drawing_signal=True)
+    if weak and settings.LADDER_PAGE_ROUTE:
+        # Постраничный маршрут: любой признак чертежа — MinerU, сколько бы
+        # текста ни было. Правило «слабый признак, но текст преобладает»
+        # пропускало в слой листы с чертежом (выборка оператора 03.12).
+        return mineru("признак чертежа (слабый): " + ", ".join(weak), drawing_signal=True)
     if weak and text["free_chars"] < _TEXT_DOMINANT_CHARS:
         return mineru("не уверен, текста мало: " + ", ".join(weak), drawing_signal=True)
     if drawing is not None and getattr(drawing, "is_drawing", False):
@@ -329,9 +344,154 @@ def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None) -> Tu
             # чертежа, ни полей `_apply_vector_drawings` разбора MinerU.
             # Отдать его MinerU ценой одной страницы дешевле, чем потерять.
             return mineru("детектор чертежей", drawing_signal=True)
+    if settings.LADDER_PAGE_ROUTE:
+        # Постраничный маршрут: таблицы и формулы слой с find_tables читает
+        # хуже MinerU (замер оператора 03.12 — потеря слов на таких
+        # страницах). Документ здесь всё равно делится, и такая страница
+        # уходит в MinerU; в сомнении — тоже.
+        if tables or _ruled_grid(drawings):
+            return mineru("таблица", needs_layout=True)
+        formula = _formula_signals(page)
+        if formula:
+            signals["formula"] = formula
+            return mineru("формула", needs_layout=True)
     if weak:
         signals["weak"] = weak
     return PageVerdict(page_no, ROUTE_TEXT, "текст", bool(weak), signals), tables
+
+
+_SIGNAL_CHECKS = (
+    ("наклонные отрезки и кривые", "slanted", _SLANTED),
+    ("короткие отрезки вне таблиц", "short_ortho", _SHORT_ORTHO),
+    ("размерные надписи отдельными строками", "dim_lines", _DIM_LINES),
+    ("размерные обозначения", "dim_tokens", _DIM_TOKENS),
+    ("повёрнутый текст", "rotated_lines", _ROTATED),
+)
+
+# Постраничный маршрут: картинка больше значка уходит в MinerU — он
+# распознаёт текст внутри картинки, слой его теряет (39 % слов, 03.12).
+_PAGE_ROUTE_IMAGE_PX = 64
+
+
+def drawing_signal_names(signals: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """
+    Признаки чертежа страницы: (сильные, слабые). Одна функция на маршрут и
+    на отчёт оператора (`tools/textlayer_route_report.py`): проверка
+    отчёта не может разойтись с решением маршрута.
+    """
+    strong = [name for name, key, (hard, _) in _SIGNAL_CHECKS if (signals.get(key) or 0) >= hard]
+    weak = [name for name, key, (_, soft) in _SIGNAL_CHECKS if (signals.get(key) or 0) >= soft]
+    return strong, weak
+
+
+def image_over_limit(signals: Dict[str, Any]) -> bool:
+    """Картинка, в которой может быть текст: страница не идёт по слою."""
+    share = signals.get("image_share") or 0.0
+    pixels = signals.get("image_px") or 0
+    if share >= float(settings.LADDER_TEXT_LAYER_ROUTE_IMAGE_SHARE):
+        return True
+    limit = _PAGE_ROUTE_IMAGE_PX if settings.LADDER_PAGE_ROUTE else int(settings.LADDER_TEXT_LAYER_ROUTE_IMAGE_PX)
+    return pixels > limit if settings.LADDER_PAGE_ROUTE else pixels >= limit
+
+
+def page_route_unsafe(signals: Dict[str, Any]) -> bool:
+    """
+    Страница не должна идти по слою при постраничном маршруте: любой
+    признак чертежа, крупный формат, картинка больше значка, лист, который
+    прежний детектор счёл чертежом. Проверка отчёта; маршрут решает так же.
+    """
+    strong, weak = drawing_signal_names(signals)
+    share = signals.get("image_share") or 0.0
+    pixels = signals.get("image_px") or 0
+    size = max(signals.get("size_pt") or [0]) > _MAX_PAGE_SIDE_PT
+    return bool(strong or weak or size or signals.get("drawing_score") is not None
+                or share >= float(settings.LADDER_TEXT_LAYER_ROUTE_IMAGE_SHARE)
+                or pixels > _PAGE_ROUTE_IMAGE_PX)
+
+
+# Признаки формулы (только для LADDER_PAGE_ROUTE).
+_MATH_FONTS = ("math", "symbol", "cmmi", "cmsy", "cmex", "stix", "mt extra", "mtextra", "euclid")
+_MATH_SYMBOLS = set("∑√∫≤≥±×÷∞≈≠∂∆Δπµμ") | set("αβγδεζηθλνξρστφχψω")
+_MATH_MIN_SYMBOLS = 3
+_SCRIPT_MIN_SPANS = 3
+_SCRIPT_SIZE_SHARE = 0.75
+# Сдвиг базовой линии индекса — доля основного кегля строки.
+_SCRIPT_SHIFT_SHARE = 0.15
+# Сетка таблицы: столько горизонтальных и вертикальных отрезков, пересекающих
+# отрезки другого направления.
+_GRID_MIN_LINES = 3
+
+
+def _ruled_grid(drawings: Sequence[Dict[str, Any]]) -> bool:
+    """Есть ли на странице сетка: ≥3 горизонтальных и ≥3 вертикальных пересекающихся отрезка."""
+    horizontal, vertical = [], []
+    for path in drawings:
+        for item in path.get("items") or ():
+            if item[0] == "l":
+                pairs = [(item[1], item[2])]
+            elif item[0] == "re":
+                r = item[1]
+                if r.width < 1.0 and r.height < 1.0:
+                    continue
+                if r.height < 2.0 or r.width < 2.0:
+                    # Тонкий прямоугольник — это линия таблицы, нарисованная заливкой.
+                    pairs = [((r.x0, (r.y0 + r.y1) / 2), (r.x1, (r.y0 + r.y1) / 2))] if r.height < 2.0                         else [(((r.x0 + r.x1) / 2, r.y0), ((r.x0 + r.x1) / 2, r.y1))]
+                else:
+                    pairs = [((r.x0, r.y0), (r.x1, r.y0)), ((r.x1, r.y0), (r.x1, r.y1)),
+                             ((r.x1, r.y1), (r.x0, r.y1)), ((r.x0, r.y1), (r.x0, r.y0))]
+            else:
+                continue
+            for a, b in pairs:
+                ax, ay = (a.x, a.y) if hasattr(a, "x") else a
+                bx, by = (b.x, b.y) if hasattr(b, "x") else b
+                if abs(ay - by) <= 1.0 and abs(ax - bx) >= 5.0:
+                    horizontal.append((min(ax, bx), max(ax, bx), ay))
+                elif abs(ax - bx) <= 1.0 and abs(ay - by) >= 5.0:
+                    vertical.append((min(ay, by), max(ay, by), ax))
+    if len(horizontal) < _GRID_MIN_LINES or len(vertical) < _GRID_MIN_LINES:
+        return False
+
+    def crosses(h, v) -> bool:
+        return h[0] - 1.5 <= v[2] <= h[1] + 1.5 and v[0] - 1.5 <= h[2] <= v[1] + 1.5
+
+    h_cross = sum(1 for h in horizontal if any(crosses(h, v) for v in vertical))
+    v_cross = sum(1 for v in vertical if any(crosses(h, v) for h in horizontal))
+    return h_cross >= _GRID_MIN_LINES and v_cross >= _GRID_MIN_LINES
+
+
+def _formula_signals(page: Any) -> Optional[Dict[str, int]]:
+    """Признаки формулы на странице или None: математический шрифт, символы, индексы."""
+    try:
+        raw = page.get_text("dict")
+    except Exception:  # noqa: BLE001 — страницу не прочитали: в сомнении — формула
+        return {"unreadable": 1}
+    math_font = symbols = scripts = 0
+    for block in raw.get("blocks") or ():
+        for line in block.get("lines") or ():
+            spans = [s for s in line.get("spans") or () if (s.get("text") or "").strip()]
+            if not spans:
+                continue
+            main = max(spans, key=lambda s: len(s.get("text") or ""))
+            size = float(main.get("size") or 0.0)
+            base = (main.get("origin") or (0.0, 0.0))[1]
+            for span in spans:
+                text = span.get("text") or ""
+                font = str(span.get("font") or "").lower()
+                if any(name in font for name in _MATH_FONTS):
+                    math_font += 1
+                symbols += sum(1 for ch in text if ch in _MATH_SYMBOLS)
+                small = size and float(span.get("size") or 0.0) < size * _SCRIPT_SIZE_SHARE
+                shift = abs((span.get("origin") or (0.0, base))[1] - base)
+                if small and shift >= size * _SCRIPT_SHIFT_SHARE:
+                    scripts += 1
+    found = {}
+    if math_font:
+        found["math_font_spans"] = math_font
+    if symbols >= _MATH_MIN_SYMBOLS:
+        found["math_symbols"] = symbols
+    if scripts >= _SCRIPT_MIN_SPANS:
+        found["script_spans"] = scripts
+    return found or None
 
 
 def _largest_image(page: Any, area: float) -> Tuple[float, int]:
@@ -359,7 +519,7 @@ def _geometry(drawings: Sequence[Dict[str, Any]], width: float, height: float, e
             op = item[0]
             if op == "c":
                 start, end = item[1], item[-1]
-                if not excluded((start.x + end.x) / 2 / width, (start.y + end.y) / 2 / height):
+                if not excluded((start.x + end.x) / 2 / width, (start.y + end.y) / 2 / height, True):
                     slanted += 1
                 continue
             if op == "l":
@@ -382,10 +542,10 @@ def _geometry(drawings: Sequence[Dict[str, Any]], width: float, height: float, e
                 length = math.hypot(dx, dy)
                 if length < 1.0:
                     continue
-                if excluded((ax + bx) / 2 / width, (ay + by) / 2 / height):
-                    continue
                 angle = math.degrees(math.atan2(abs(dy), abs(dx)))
                 ortho = angle <= _ORTHO_TOLERANCE_DEG or angle >= 90 - _ORTHO_TOLERANCE_DEG
+                if excluded((ax + bx) / 2 / width, (ay + by) / 2 / height, not ortho):
+                    continue
                 if not ortho:
                     slanted += 1
                 elif (abs(dx) >= width * _LONG_SEGMENT_SHARE

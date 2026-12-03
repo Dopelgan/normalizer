@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import json
 import logging
 import re
@@ -76,13 +77,8 @@ def _files(paths: Iterable[str], list_file: Optional[str]) -> List[Path]:
 def drawing_signal(page: Dict[str, Any]) -> bool:
     """Независимая проверка: есть ли у страницы признаки, при которых слой недопустим."""
     s = page.get("signals") or {}
-    strong = (
-        (s.get("slanted") or 0) >= route._SLANTED[0]
-        or (s.get("short_ortho") or 0) >= route._SHORT_ORTHO[0]
-        or (s.get("dim_lines") or 0) >= route._DIM_LINES[0]
-        or (s.get("dim_tokens") or 0) >= route._DIM_TOKENS[0]
-        or (s.get("rotated_lines") or 0) >= route._ROTATED[0]
-    )
+    # Те же признаки и пороги, что у маршрута (`drawing_signal_names`).
+    strong = bool(route.drawing_signal_names(s)[0])
     image = ((s.get("image_share") or 0) >= settings.LADDER_TEXT_LAYER_ROUTE_IMAGE_SHARE
              or (s.get("image_px") or 0) >= settings.LADDER_TEXT_LAYER_ROUTE_IMAGE_PX)
     size = max(s.get("size_pt") or [0]) > route._MAX_PAGE_SIDE_PT
@@ -128,6 +124,16 @@ def _our_text(context: DocumentContext) -> str:
     return " ".join(parts)
 
 
+@contextlib.contextmanager
+def _page_route_on():
+    previous = settings.LADDER_PAGE_ROUTE
+    settings.LADDER_PAGE_ROUTE = True
+    try:
+        yield
+    finally:
+        settings.LADDER_PAGE_ROUTE = previous
+
+
 def report_one(path: Path, mineru_dir: Optional[Path]) -> Dict[str, Any]:
     entry: Dict[str, Any] = {"file": str(path)}
     try:
@@ -147,6 +153,14 @@ def report_one(path: Path, mineru_dir: Optional[Path]) -> Dict[str, Any]:
             "reason": verdict.reason,
             "pages": [p.as_dict() for p in pages],
         })
+        # Постраничный маршрут: второй разбор тем же кодом маршрута, с
+        # включённым LADDER_PAGE_ROUTE, на свежем контексте.
+        if classification.source == "vector_text":
+            with _page_route_on():
+                paged = DocumentContext(uri=str(path), file_type="pdf", data=data, storage=_NoStorage())
+                if paged.classification.source == "vector_text":
+                    entry["page_route_pages"] = [
+                        p.as_dict() for p in route.analyse(paged, paged.drawing_verdicts).pages]
         if not verdict.pages:
             # Документ отсеян до постраничного разбора (скан, чертёж и т. п.):
             # все его страницы идут в MinerU.
@@ -223,26 +237,31 @@ def summarise(documents: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def _page_route_totals(documents: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Доли страниц при постраничном маршруте и сколько страниц MinerU сбережено."""
+    from core.ladder.page_route import reason_code
+
     text = blank = mineru = 0
     unsafe: List[Dict[str, Any]] = []
+    reasons: collections.Counter = collections.Counter()
     for doc in documents:
         if "error" in doc:
             continue
-        if not doc.get("pages"):
-            mineru += doc.get("page_count", 0)
+        pages = doc.get("page_route_pages")
+        if not pages:
+            count = len(doc.get("pages") or []) or doc.get("page_count", 0)
+            mineru += count
+            reasons["whole_document"] += count
             continue
-        for page in doc["pages"]:
-            # Лист, который прежний детектор считает чертежом, постраничный
-            # маршрут отдаёт MinerU (`analyse_page` при LADDER_PAGE_ROUTE).
-            demoted = (page.get("signals") or {}).get("drawing_score") is not None
-            if page["route"] == route.ROUTE_TEXT and not demoted:
+        for page in pages:
+            if page["route"] == route.ROUTE_TEXT:
                 text += 1
-                if drawing_signal(page):
+                # Та же проверка, по которой решает маршрут (`page_route_unsafe`).
+                if route.page_route_unsafe(page.get("signals") or {}):
                     unsafe.append({"file": doc["file"], "page": page["page"]})
             elif page["route"] == route.ROUTE_BLANK:
                 blank += 1
             else:
                 mineru += 1
+                reasons[reason_code(page.get("reason") or "")] += 1
     total = text + blank + mineru
     doc_level_mineru = sum(
         len(d["pages"]) if d.get("pages") and not d.get("eligible") else d.get("page_count", 0)
@@ -255,6 +274,7 @@ def _page_route_totals(documents: List[Dict[str, Any]]) -> Dict[str, Any]:
         "share_text_layer": round(text / total, 4) if total else 0.0,
         "share_mineru": round(mineru / total, 4) if total else 0.0,
         "mineru_pages_saved_vs_document_route": doc_level_mineru - mineru,
+        "mineru_reasons": dict(reasons.most_common()),
         "drawing_signal_pages_routed_text": len(unsafe),
         "drawing_signal_pages_routed_text_list": unsafe,
     }
