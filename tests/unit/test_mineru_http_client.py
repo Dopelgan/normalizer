@@ -62,8 +62,8 @@ def test_backend_setting_with_url_also_works(parser, monkeypatch):
     assert data["server_url"] == "http://127.0.0.1:30000"
 
 
-def test_http_client_without_url_falls_back_to_pipeline(parser, monkeypatch, caplog):
-    monkeypatch.setattr(settings, "MINERU_BACKEND", "vlm-http-client")
+def test_flag_without_url_falls_back_and_logs_once(parser, monkeypatch, caplog):
+    monkeypatch.setattr(settings, "MINERU_VLM_HTTP_CLIENT", True)
     data = _data(parser)
     assert data["backend"] == "pipeline"
     assert "server_url" not in data
@@ -109,5 +109,16 @@ def test_bad_url_with_flag_falls_back(parser, monkeypatch):
     assert "server_url" not in data
 
 
-def test_settings_in_result_cache_key():
-    assert {"MINERU_VLM_HTTP_CLIENT", "MINERU_VLM_SERVER_URL"} <= set(result_cache.KEY_SETTINGS)
+def test_backend_setting_without_url_kept_as_before(parser, monkeypatch):
+    monkeypatch.setattr(settings, "MINERU_BACKEND", "vlm-http-client")
+    data = _data(parser)
+    assert data["backend"] == "vlm-http-client"
+    assert "server_url" not in data
+
+
+def test_cache_key_only_when_flag_on(monkeypatch):
+    names = {"MINERU_VLM_HTTP_CLIENT", "MINERU_VLM_SERVER_URL"}
+    assert not names & set(result_cache.settings_snapshot())
+    monkeypatch.setattr(settings, "MINERU_VLM_HTTP_CLIENT", True)
+    monkeypatch.setattr(settings, "MINERU_VLM_SERVER_URL", "http://mineru-vllm:30000")
+    assert names <= set(result_cache.settings_snapshot())

@@ -256,6 +256,9 @@ def code_digest() -> str:
 # флагом они ничего не меняют, и ключ остаётся прежним — кэш, собранный до
 # флага, не теряется.
 WHEN_ON: Dict[str, Tuple[str, ...]] = {
+    # Отдельный сервер модели MinerU (03.12): в ключе только включённым,
+    # выключенный флаг не сбрасывает собранный кэш.
+    "MINERU_VLM_HTTP_CLIENT": ("MINERU_VLM_HTTP_CLIENT", "MINERU_VLM_SERVER_URL"),
     "DRAWING_DIMENSION_GEOMETRY": ("DRAWING_DIMENSION_GEOMETRY",),
     "DRAWING_NATIVE_TILES": (
         "DRAWING_NATIVE_TILES", "DRAWING_NATIVE_TILES_MIN_CAP_PX", "DRAWING_NATIVE_TILES_DPI",

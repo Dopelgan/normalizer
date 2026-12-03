@@ -584,11 +584,9 @@ def _effective_backend() -> str:
     """Бэкенд, который реально уходит в mineru-api."""
     if _http_client_server_url():
         return HTTP_CLIENT_BACKEND
-    name = str(settings.MINERU_BACKEND or "")
-    if name.lower() == HTTP_CLIENT_BACKEND:
-        # Клиент без адреса сервера mineru-api не выполнит; прежний прод — pipeline.
-        return "pipeline"
-    return name
+    # MINERU_BACKEND=vlm-http-client без адреса уходит как есть (прежнее
+    # поведение); откат на прежний бэкенд — только у нового флага.
+    return str(settings.MINERU_BACKEND or "")
 
 
 def _is_vlm(backend: Optional[str] = None) -> bool:
