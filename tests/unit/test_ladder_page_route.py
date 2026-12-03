@@ -125,7 +125,7 @@ class TestMixedDocument:
         routes = result.ladder["page_routes"]
         assert routes["1"] == "text" and routes["5"] == "text"
         assert routes["2"].startswith("mineru:")
-        assert routes["3"].startswith("mineru:") and routes["4"] == "mineru:image"
+        assert routes["3"].startswith("mineru:") and routes["4"].startswith("mineru:image")
         # MinerU получил одним запросом только три страницы.
         ((uri, sent),) = stub.calls
         assert uri != "documents/x"
@@ -524,11 +524,50 @@ def _weak_drawing_few_chars(page):
         page.draw_line((300 + k * 8, 700), (330 + k * 8, 740))
 
 
+def _image(page, rect, px=200, shade=180):
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, px, px), False)
+    pix.clear_with(shade)
+    page.insert_image(fitz.Rect(*rect), pixmap=pix)
+
+
 def _small_image(page):
+    """Значок 20×20 пт — украшение, не в счёт."""
     _text(page, rows=30)
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 80, 80), False)
-    pix.clear_with(180)
-    page.insert_image(fitz.Rect(500, 780, 520, 800), pixmap=pix)
+    _image(page, (500, 780, 520, 800), px=80)
+
+
+def _stamp_image(page):
+    """Картинка размером со штамп (~2 % листа) на свободном месте."""
+    _text(page, rows=30)
+    _image(page, (420, 700, 520, 800))
+
+
+def _large_image(page):
+    _text(page, rows=10)
+    _image(page, (100, 400, 500, 780))
+
+
+def _image_under_text(page):
+    _text(page, rows=30)
+    _image(page, (50, 60, 150, 160))
+
+
+def logo_document(pages=3):
+    """Логотип в шапке каждой страницы и проза."""
+    document = fitz.open()
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 300, 120), False)
+    pix.clear_with(90)
+    for _ in range(pages):
+        page = document.new_page()
+        _text(page, rows=30)
+        page.insert_image(fitz.Rect(420, 700, 570, 760), pixmap=pix)
+    return document.tobytes()
+
+
+def all_verdicts(data):
+    context = DocumentContext(uri="documents/x", file_type="pdf", metadata={},
+                              storage=Storage({"documents/x": data}), data=data)
+    return text_layer_route.analyse(context, context.drawing_verdicts)
 
 
 class TestPageRouteRules:
@@ -539,7 +578,9 @@ class TestPageRouteRules:
         (_scripts, "formula"),
         (_weak_drawing_many_chars, "drawing"),
         (_weak_drawing_few_chars, "drawing"),
-        (_small_image, "image"),
+        (_large_image, "image_large"),
+        (_image_under_text, "image_under_text"),
+        (_stamp_image, "image_stamp"),
     ])
     def test_goes_to_mineru(self, flags_on, draw, reason):
         verdict = page_verdict(one_page(draw))
@@ -548,6 +589,18 @@ class TestPageRouteRules:
 
     def test_plain_prose_stays_on_text_layer(self, flags_on):
         assert page_verdict(one_page(_prose)).route == "text"
+
+    def test_decorative_icon_is_ignored(self, flags_on):
+        verdict = page_verdict(one_page(_small_image))
+        assert verdict.route == "text" and verdict.signals["images_decorative"] == 1
+
+    def test_logo_on_every_page_is_ignored(self, flags_on):
+        verdict = all_verdicts(logo_document(3))
+        assert [p.route for p in verdict.pages] == ["text"] * 3
+        assert all(p.signals["images_repeated"] == 1 for p in verdict.pages)
+
+    def test_same_image_on_one_page_only_is_not_a_logo(self, flags_on):
+        assert page_verdict(logo_document(1)).route == "mineru"
 
     def test_whole_document_route_unchanged_without_page_route(self, monkeypatch):
         monkeypatch.setattr(settings, "LADDER_TEXT_LAYER_ROUTE", True)
@@ -576,6 +629,7 @@ class TestReportAgreesWithRouter:
             "mixed": mixed_document(), "prose": prose_pdf(2),
             "grid": one_page(_grid_page), "scripts": one_page(_scripts),
             "weak": one_page(_weak_drawing_many_chars), "icon": one_page(_small_image),
+            "logo": logo_document(3), "stamp": one_page(_stamp_image),
         }
         for name, data in fixtures.items():
             (tmp_path / f"{name}.pdf").write_bytes(data)
@@ -588,3 +642,36 @@ class TestReportAgreesWithRouter:
             for page in pages:
                 if page.route == "text":
                     assert not text_layer_route.page_route_unsafe(page.signals)
+
+
+class TestReportReasons:
+    def test_reason_counts_per_page_and_document(self):
+        import importlib.util
+        from pathlib import Path
+
+        script = Path(__file__).resolve().parents[2] / "tools" / "textlayer_route_report.py"
+        spec = importlib.util.spec_from_file_location("textlayer_route_report", script)
+        report = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(report)
+
+        def page(no, route, reason="", **signals):
+            return {"page": no, "route": route, "reason": reason, "signals": signals}
+
+        documents = [
+            {"file": "a", "pages": [{}, {}, {}], "page_route_pages": [
+                page(1, "text", "текст", images_repeated=1),
+                page(2, "mineru", "картинка крупнее штампа"),
+                page(3, "mineru", "картинка крупнее штампа"),
+            ]},
+            {"file": "b", "pages": [{}, {}], "page_route_pages": [
+                page(1, "mineru", "признак чертежа: наклонные отрезки и кривые"),
+                page(2, "mineru", "формула"),
+            ]},
+            {"file": "c", "page_count": 4},
+        ]
+        totals = report._page_route_totals(documents)
+        assert totals["mineru_reasons"] == {"whole_document": 4, "image_large": 2, "drawing": 1, "formula": 1}
+        assert totals["mineru_reasons_documents"] == {
+            "image_large": 1, "drawing": 1, "formula": 1, "whole_document": 1}
+        assert totals["pages_kept_repeated_image"] == 1
+        assert totals["pages_kept_stamp_ocr"] == 0

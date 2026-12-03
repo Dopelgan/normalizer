@@ -229,11 +229,13 @@ def _analyse(context: DocumentContext, drawing: Dict[int, Any]) -> RouteVerdict:
         return RouteVerdict(False, "файл не открылся")
     verdicts: List[PageVerdict] = []
     tables: Dict[int, List[Tuple[List[float], List[List[str]]]]] = {}
+    paged = bool(settings.LADDER_PAGE_ROUTE)
     try:
+        repeated = _repeated_images(document, pages) if paged else None
         for page_no in range(1, pages + 1):
             try:
                 page_verdict, page_tables = analyse_page(
-                    document[page_no - 1], page_no, layer, drawing.get(page_no))
+                    document[page_no - 1], page_no, layer, drawing.get(page_no), repeated)
             except Exception as exc:  # noqa: BLE001 — непонятная страница идёт в MinerU
                 page_verdict, page_tables = PageVerdict(
                     page_no, ROUTE_MINERU, f"страница не разобрана: {type(exc).__name__}",
@@ -263,7 +265,8 @@ def _analyse(context: DocumentContext, drawing: Dict[int, Any]) -> RouteVerdict:
 # Страница
 # ===========================================================================
 
-def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None) -> Tuple[PageVerdict, list]:
+def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None,
+                 repeated: Optional[set] = None) -> Tuple[PageVerdict, list]:
     """Решение по одной странице и её таблицы (если страница идёт по слою)."""
     width, height = float(page.rect.width), float(page.rect.height)
     signals: Dict[str, Any] = {"size_pt": [round(width), round(height)]}
@@ -276,9 +279,16 @@ def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None) -> Tu
     if max(width, height) > _MAX_PAGE_SIDE_PT:
         return mineru("формат крупнее A3", drawing_signal=True)
 
+    paged = bool(settings.LADDER_PAGE_ROUTE)
     image = _largest_image(page, width * height)
     signals["image_share"], signals["image_px"] = image
-    if image_over_limit(signals):
+    if paged:
+        # Постраничный маршрут: логотипы, повторённые по документу, и
+        # мелкие украшения не в счёт, остальное — MinerU.
+        blocking = _sort_images(page, width, height, layer.lines(page_no), repeated or set(), signals)
+        if blocking:
+            return mineru(blocking)
+    elif image_over_limit(signals):
         return mineru("картинка, в которой может быть текст")
 
     drawings = page.get_drawings()
@@ -294,7 +304,6 @@ def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None) -> Tu
     tables = _tables(page, width, height)
     boxes = [box for box, _ in tables]
     drawing_signals = (getattr(drawing, "signals", None) or {}) if drawing is not None else {}
-    paged = bool(settings.LADDER_PAGE_ROUTE)
     if paged:
         # Постраничный маршрут: зона штампа исключается только при рамке
         # формата. Три линии в правом нижнем углу давал и сам эскиз — и его
@@ -407,6 +416,91 @@ def page_route_unsafe(signals: Dict[str, Any]) -> bool:
     return bool(strong or weak or size or signals.get("drawing_score") is not None
                 or share >= float(settings.LADDER_TEXT_LAYER_ROUTE_IMAGE_SHARE)
                 or pixels > _PAGE_ROUTE_IMAGE_PX)
+
+
+# ===========================================================================
+# Постраничный маршрут: картинки
+# ===========================================================================
+
+# Картинка на стольких страницах документа (или на такой доле) — логотип
+# или графика колонтитула: текста документа в ней нет.
+_REPEATED_MIN_PAGES = 3
+_REPEATED_MIN_SHARE = 0.3
+# Штамп или подпись: меньше этой доли страницы и не под текстом слоя.
+_STAMP_MAX_SHARE = 0.15
+
+
+def _image_keys(info: Dict[str, Any]) -> List[Tuple[str, str]]:
+    keys = []
+    if info.get("xref"):
+        keys.append(("xref", str(info["xref"])))
+    if info.get("digest"):
+        keys.append(("digest", bytes(info["digest"]).hex()))
+    return keys
+
+
+def _repeated_images(document: Any, pages: int) -> set:
+    """Ключи картинок (xref или хеш), повторённых на многих страницах."""
+    seen: Dict[Tuple[str, str], int] = {}
+    for index in range(pages):
+        try:
+            infos = document[index].get_image_info(hashes=True, xrefs=True)
+        except Exception:  # noqa: BLE001 — не прочитали: повторов на странице нет
+            continue
+        for key in {key for info in infos for key in _image_keys(info)}:
+            seen[key] = seen.get(key, 0) + 1
+    return {key for key, count in seen.items()
+            if count >= _REPEATED_MIN_PAGES or (count >= 2 and count >= _REPEATED_MIN_SHARE * pages)}
+
+
+def _sort_images(page: Any, width: float, height: float, lines: Sequence[Any],
+                 repeated: set, signals: Dict[str, Any]) -> str:
+    """
+    Картинки страницы при постраничном маршруте. Пишет в `signals` счёт
+    повторённых и мелких;
+    `image_share`/`image_px` — по картинкам, которые не пропущены. Возвращает
+    причину для MinerU или пустую строку.
+    """
+    try:
+        infos = page.get_image_info(hashes=True, xrefs=True)
+    except Exception:  # noqa: BLE001 — не прочитали картинки: в сомнении MinerU
+        return "картинки не прочитаны"
+    area = width * height
+    counts = {"images_repeated": 0, "images_decorative": 0}
+    stamps: List[List[float]] = []
+    reason = ""
+    top_share, top_px = 0.0, 0
+    for info in infos:
+        x0, y0, x1, y1 = info.get("bbox") or (0, 0, 0, 0)
+        share = abs((x1 - x0) * (y1 - y0)) / area if area else 1.0
+        w_px, h_px = int(info.get("width") or 0), int(info.get("height") or 0)
+        if repeated and any(key in repeated for key in _image_keys(info)):
+            counts["images_repeated"] += 1
+            continue
+        if min(w_px, h_px) < _PAGE_ROUTE_IMAGE_PX or share < float(settings.LADDER_TEXT_LAYER_ROUTE_IMAGE_SHARE):
+            counts["images_decorative"] += 1
+            continue
+        box = [max(0.0, x0 / width), max(0.0, y0 / height), min(1.0, x1 / width), min(1.0, y1 / height)]
+        if share >= _STAMP_MAX_SHARE:
+            reason = reason or "картинка крупнее штампа"
+        elif any(_overlaps(line.bbox, box) for line in lines):
+            reason = reason or "картинка под текстом"
+        else:
+            # Штамп или подпись: текст в нём слой не прочтёт — MinerU.
+            stamps.append([round(v, 4) for v in box])
+            reason = reason or "картинка размером со штамп"
+        top_share, top_px = max(top_share, round(min(1.0, share), 4)), max(top_px, w_px, h_px)
+    signals.update(counts)
+    signals["image_share"], signals["image_px"] = top_share, top_px
+    if stamps:
+        signals["stamps"] = stamps
+    return reason
+
+
+def _overlaps(a: Sequence[float], b: Sequence[float]) -> bool:
+    """Рамки в долях страницы пересекаются (касание краем не в счёт)."""
+    eps = 0.001
+    return a[0] < b[2] - eps and b[0] < a[2] - eps and a[1] < b[3] - eps and b[1] < a[3] - eps
 
 
 # Признаки формулы (только для LADDER_PAGE_ROUTE).

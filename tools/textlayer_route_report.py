@@ -242,6 +242,8 @@ def _page_route_totals(documents: List[Dict[str, Any]]) -> Dict[str, Any]:
     text = blank = mineru = 0
     unsafe: List[Dict[str, Any]] = []
     reasons: collections.Counter = collections.Counter()
+    doc_reasons: collections.Counter = collections.Counter()
+    kept: collections.Counter = collections.Counter()
     for doc in documents:
         if "error" in doc:
             continue
@@ -250,10 +252,18 @@ def _page_route_totals(documents: List[Dict[str, Any]]) -> Dict[str, Any]:
             count = len(doc.get("pages") or []) or doc.get("page_count", 0)
             mineru += count
             reasons["whole_document"] += count
+            doc_reasons["whole_document"] += 1
             continue
+        codes = set()
         for page in pages:
+            signals = page.get("signals") or {}
             if page["route"] == route.ROUTE_TEXT:
                 text += 1
+                # Страницы, оставленные по слою правилами картинок.
+                if signals.get("images_repeated"):
+                    kept["repeated_image"] += 1
+                if signals.get("stamp_ocr") == "ok":
+                    kept["stamp_ocr"] += 1
                 # Та же проверка, по которой решает маршрут (`page_route_unsafe`).
                 if route.page_route_unsafe(page.get("signals") or {}):
                     unsafe.append({"file": doc["file"], "page": page["page"]})
@@ -261,7 +271,10 @@ def _page_route_totals(documents: List[Dict[str, Any]]) -> Dict[str, Any]:
                 blank += 1
             else:
                 mineru += 1
-                reasons[reason_code(page.get("reason") or "")] += 1
+                code = reason_code(page.get("reason") or "")
+                reasons[code] += 1
+                codes.add(code)
+        doc_reasons.update(codes)
     total = text + blank + mineru
     doc_level_mineru = sum(
         len(d["pages"]) if d.get("pages") and not d.get("eligible") else d.get("page_count", 0)
@@ -275,6 +288,10 @@ def _page_route_totals(documents: List[Dict[str, Any]]) -> Dict[str, Any]:
         "share_mineru": round(mineru / total, 4) if total else 0.0,
         "mineru_pages_saved_vs_document_route": doc_level_mineru - mineru,
         "mineru_reasons": dict(reasons.most_common()),
+        # Документы, у которых есть хотя бы одна страница с этой причиной.
+        "mineru_reasons_documents": dict(doc_reasons.most_common()),
+        "pages_kept_repeated_image": kept["repeated_image"],
+        "pages_kept_stamp_ocr": kept["stamp_ocr"],
         "drawing_signal_pages_routed_text": len(unsafe),
         "drawing_signal_pages_routed_text_list": unsafe,
     }

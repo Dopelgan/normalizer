@@ -60,7 +60,11 @@ class PagePlan:
         return {str(page): routes[page] for page in sorted(routes)}
 
 
+# Сначала узкие причины: «картинка под текстом» тоже содержит «картинк».
 _REASON_CODES = (
+    ("в ячейках", "table_incomplete"), ("сетка линий без таблицы", "grid_no_table"),
+    ("крупнее штампа", "image_large"), ("под текстом", "image_under_text"),
+    ("размером со штамп", "image_stamp"), ("штамп не распознан", "stamp_ocr_failed"),
     ("таблиц", "table"), ("формул", "formula"), ("чертеж", "drawing"), ("чертёж", "drawing"),
     ("A3", "drawing"), ("не уверен", "drawing"), ("картинк", "image"), ("скан", "scan"),
     ("графикой", "image"), ("повёрнут", "rotated"),
