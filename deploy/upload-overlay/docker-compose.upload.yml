@@ -1,0 +1,93 @@
+# Режим загрузки 2 ТБ (03.12): MinerU на сервере + ПК через балансировщик, OCR на ПК.
+# Подключается вторым файлом поверх серверного docker-compose.yml:
+#   docker compose -f docker-compose.yml -f deploy/upload-overlay/docker-compose.upload.yml ...
+# Секрет OCR (OCR_REMOTE_TOKEN) — только в .env.upload на сервере (chmod 600), не в git.
+# Порядок, проверки и откат — runbook NORMALIZER-upload-config-20261203.md.
+
+x-upload-worker-env: &upload-worker-env
+  MINERU_ENDPOINT: http://mineru-lb:8000
+  MINERU_VLM_HTTP_CLIENT: "true"
+  MINERU_VLM_SERVER_URL: http://mineru-vllm:30000
+  OCR_REMOTE_ENDPOINT: http://host.docker.internal:18132
+  OCR_REMOTE_MAX_INFLIGHT: "8"
+  GPU_GATE_MINERU_SLOTS_DAY: "16"
+  GPU_GATE_MINERU_SLOTS_NIGHT: "16"
+
+services:
+  # Сервер модели MinerU (vLLM). Имя mineru-vllm то же, что на ПК: Normalizer шлёт один
+  # server_url, каждый mineru-api находит своего соседа по имени. Только при выключенном Qwen:
+  # 0.5 GPU (~24 ГБ) рядом с vLLM чата не помещается.
+  mineru-vllm:
+    image: mineru:${MINERU_VERSION:-3.4.5}
+    restart: unless-stopped
+    hostname: mineru-vllm
+    networks:
+      - internal_net
+    entrypoint: mineru-openai-server
+    command: >
+      --engine vllm
+      --host 0.0.0.0
+      --port 30000
+      --gpu-memory-utilization 0.5
+    environment:
+      MINERU_MODEL_SOURCE: local
+      MINERU_TOOLS_CONFIG_JSON: /models/pdf-extract-kit/mineru.json
+    shm_size: "8gb"
+    volumes:
+      - ./models:/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+
+  # mineru-api: режим клиента (ходит по присланному server_url) и 16 запросов сразу.
+  mineru-api:
+    command: >
+      --host 0.0.0.0
+      --port 8000
+      --allow-public-http-client
+    environment:
+      MINERU_API_MAX_CONCURRENT_REQUESTS: "16"
+
+  # Балансировщик MinerU: сервер + ПК (через хостовый мост mineru-bridge). Внутри compose,
+  # поэтому mineru-api остаётся только во внутренней сети без выхода наружу.
+  mineru-lb:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    networks:
+      - internal_net
+      - public_net
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./deploy/upload-overlay/nginx-lb.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - mineru-api
+
+  # Мост к SSH-туннелю ПК: туннель слушает 127.0.0.1 хоста, контейнеры туда не достают.
+  # nginx в сети хоста пересылает TCP с адреса docker0 на loopback — без GatewayPorts и sudo.
+  mineru-bridge:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./deploy/upload-overlay/nginx-bridge.conf:/etc/nginx/nginx.conf:ro
+
+  celery_worker:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - .env
+      - .env.upload
+    environment: *upload-worker-env
+
+  celery_deferred_worker:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - .env
+      - .env.upload
+    environment: *upload-worker-env
