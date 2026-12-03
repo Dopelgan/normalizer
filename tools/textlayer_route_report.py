@@ -7,7 +7,9 @@
 
 Для каждого документа — решение по каждой странице и его причина
 (`text_layer_route.analyse_page`); итог — доли страниц по слою и в MinerU и
-число страниц с признаками чертежа, ушедших по слою. Последнее обязано быть
+число страниц с признаками чертежа, ушедших по слою. Итог дан дважды: для
+маршрута документа целиком (`LADDER_TEXT_LAYER_ROUTE`) и для постраничного
+(`page_route`, `LADDER_PAGE_ROUTE`) — с числом сбереженных страниц MinerU. Последнее обязано быть
 нулём: иначе скрипт выходит с кодом 2.
 
 Признаки чертежа для этой проверки пересчитываются здесь по сигналам
@@ -193,6 +195,7 @@ def summarise(documents: List[Dict[str, Any]]) -> Dict[str, Any]:
         if "word_loss_vs_mineru" in doc:
             losses.append(doc["word_loss_vs_mineru"])
     total = pages_text + pages_mineru + pages_blank
+    page_route = _page_route_totals(documents)
     return {
         "documents": len(documents),
         "errors": sum(1 for d in documents if "error" in d),
@@ -207,11 +210,50 @@ def summarise(documents: List[Dict[str, Any]]) -> Dict[str, Any]:
         "drawing_signal_pages_routed_text_list": unsafe,
         "weak_signal_text_pages": weak,
         "mineru_page_reasons": dict(reasons.most_common()),
+        # Постраничный маршрут (LADDER_PAGE_ROUTE): та же разметка страниц,
+        # но страница идёт своим путём, а не путём всего документа.
+        "page_route": page_route,
         "word_loss_vs_mineru": {
             "documents": len(losses),
             "mean": round(sum(losses) / len(losses), 4) if losses else None,
             "max": max(losses) if losses else None,
         },
+    }
+
+
+def _page_route_totals(documents: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Доли страниц при постраничном маршруте и сколько страниц MinerU сбережено."""
+    text = blank = mineru = 0
+    unsafe: List[Dict[str, Any]] = []
+    for doc in documents:
+        if "error" in doc:
+            continue
+        if not doc.get("pages"):
+            mineru += doc.get("page_count", 0)
+            continue
+        for page in doc["pages"]:
+            if page["route"] == route.ROUTE_TEXT:
+                text += 1
+                if drawing_signal(page):
+                    unsafe.append({"file": doc["file"], "page": page["page"]})
+            elif page["route"] == route.ROUTE_BLANK:
+                blank += 1
+            else:
+                mineru += 1
+    total = text + blank + mineru
+    doc_level_mineru = sum(
+        len(d["pages"]) if d.get("pages") and not d.get("eligible") else d.get("page_count", 0)
+        for d in documents if "error" not in d and not d.get("eligible")
+    )
+    return {
+        "pages_text_layer": text,
+        "pages_blank": blank,
+        "pages_mineru": mineru,
+        "share_text_layer": round(text / total, 4) if total else 0.0,
+        "share_mineru": round(mineru / total, 4) if total else 0.0,
+        "mineru_pages_saved_vs_document_route": doc_level_mineru - mineru,
+        "drawing_signal_pages_routed_text": len(unsafe),
+        "drawing_signal_pages_routed_text_list": unsafe,
     }
 
 
@@ -238,10 +280,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     printable = {k: v for k, v in totals.items()
                  if k not in ("drawing_signal_pages_routed_text_list", "weak_signal_text_pages")}
     printable["weak_signal_text_pages"] = len(totals["weak_signal_text_pages"])
+    printable["page_route"] = {k: v for k, v in totals["page_route"].items()
+                               if k != "drawing_signal_pages_routed_text_list"}
     print(json.dumps(printable, ensure_ascii=False, indent=1))
-    if totals["drawing_signal_pages_routed_text"]:
-        print("ОШИБКА: страницы с признаками чертежа ушли по слою: "
-              f"{totals['drawing_signal_pages_routed_text_list'][:20]}", file=sys.stderr)
+    unsafe = (totals["drawing_signal_pages_routed_text_list"]
+              + totals["page_route"]["drawing_signal_pages_routed_text_list"])
+    if unsafe:
+        print(f"ОШИБКА: страницы с признаками чертежа ушли по слою: {unsafe[:20]}", file=sys.stderr)
         return 2
     return 0
 

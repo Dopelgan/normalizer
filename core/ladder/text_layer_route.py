@@ -242,7 +242,9 @@ def _analyse(context: DocumentContext, drawing: Dict[int, Any]) -> RouteVerdict:
         return RouteVerdict(
             False, f"стр. {first.page}: {first.reason}"
             + (f" (и ещё {len(to_mineru) - 1} стр.)" if len(to_mineru) > 1 else ""),
-            verdicts,
+            # Таблицы текстовых страниц нужны и здесь: их читает
+            # постраничный маршрут (`page_route`).
+            verdicts, tables,
         )
     if not any(v.route == ROUTE_TEXT for v in verdicts):
         return RouteVerdict(False, "ни одной страницы с текстом", verdicts)

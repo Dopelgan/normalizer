@@ -1806,6 +1806,13 @@ class Settings(BaseSettings):
     LADDER_TEXT_LAYER_ROUTE_IMAGE_SHARE: float = 0.01
     # То же для картинки с большей стороной от стольких пикселей.
     LADDER_TEXT_LAYER_ROUTE_IMAGE_PX: int = 150
+    # Поверх LADDER_TEXT_LAYER_ROUTE: смешанный цифровой PDF делится по
+    # страницам — текстовые читаются из слоя, в MinerU уходит частичный PDF
+    # только из страниц с чертежами, картинками, сканами; номера страниц
+    # переводятся в исходные, выдача сливается в порядке страниц
+    # (core/ladder/page_route.py). Без LADDER_TEXT_LAYER_ROUTE не действует.
+    # По умолчанию выключено.
+    LADDER_PAGE_ROUTE: bool = False
     # Скан (`source=raster_only`), на котором применимы уровни 4 и 5: запрос
     # к MinerU уходит в отдельном потоке до уровня 4 и идёт, пока Tesseract
     # читает те же страницы; время `parse.document` — максимум из двух, а не

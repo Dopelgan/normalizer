@@ -22,6 +22,7 @@ import requests
 
 from core import filetypes, outage
 from core.config import settings
+from core.ladder import page_route
 from core.ladder.base import Strategy
 from core.ladder.context import SOURCE_RASTER, DocumentContext
 from core.models.parse_result import ParsedBlock, ParseResult
@@ -157,7 +158,12 @@ class LayoutStrategy(Strategy):
             # Сюда без сервиса доходит только растр под PARSE_REQUEUE_ON_OUTAGE
             # (`applicable`): документ в очередь (ServiceOutage).
             outage.mineru_down("сервис помечен недоступным")
-        if prefetched is None:
+        # Постраничный маршрут (LADDER_PAGE_ROUTE): в MinerU уходят только
+        # страницы, которые слой не прочтёт; остальные — из слоя.
+        page_plan = page_route.plan(context) if prefetched is None else None
+        if page_plan is not None:
+            result = page_route.run(context, page_plan, self.provider.parse)
+        elif prefetched is None:
             result = self.provider.parse(context.uri, context.file_type, context.metadata)
         else:
             result = self.provider.parse(
