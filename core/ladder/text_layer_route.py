@@ -324,6 +324,11 @@ def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None) -> Tu
         signals["drawing_score"] = getattr(drawing, "score", None)
         if weak or text["free_chars"] < _TEXT_DOMINANT_CHARS:
             return mineru("детектор чертежей", drawing_signal=True)
+        if settings.LADDER_PAGE_ROUTE:
+            # Постраничный маршрут: такой лист из слоя не получит ни блока
+            # чертежа, ни полей `_apply_vector_drawings` разбора MinerU.
+            # Отдать его MinerU ценой одной страницы дешевле, чем потерять.
+            return mineru("детектор чертежей", drawing_signal=True)
     if weak:
         signals["weak"] = weak
     return PageVerdict(page_no, ROUTE_TEXT, "текст", bool(weak), signals), tables

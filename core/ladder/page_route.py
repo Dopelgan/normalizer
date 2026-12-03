@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 from dataclasses import dataclass, field
@@ -70,13 +71,27 @@ def plan(context: DocumentContext) -> Optional[PagePlan]:
     verdict = text_layer_route.analyse(context, context.drawing_verdicts)
     if verdict.eligible or not verdict.pages:
         return None
-    text_pages = verdict.text_pages
-    mineru_pages = verdict.mineru_pages
+    reasons = {p.page: p.reason for p in verdict.pages if p.route == ROUTE_MINERU}
+    drawing = context.drawing_verdicts or {}
+    layer = context.text_layer
+    text_pages: List[int] = []
+    for page in verdict.text_pages:
+        if getattr(drawing.get(page), "is_drawing", False):
+            # Прежний детектор считает лист чертежом, а `analyse_page` признал
+            # его текстом (плотный текст, мелкий эскиз). Из слоя такой лист
+            # не получит ни блока чертежа, ни полей `_apply_vector_drawings`
+            # разбора MinerU — он идёт в MinerU.
+            reasons[page] = "детектор чертежей"
+        elif layer is None or layer.overlay_only(page):
+            reasons[page] = "скан с наложенной надписью"
+        else:
+            text_pages.append(page)
+    mineru_pages = sorted(set(verdict.mineru_pages) | (set(verdict.text_pages) - set(text_pages)))
     if not text_pages or not mineru_pages:
         return None
     return PagePlan(
         text_pages=text_pages, blank_pages=verdict.blank_pages, mineru_pages=mineru_pages,
-        reasons={p.page: p.reason for p in verdict.pages if p.route == ROUTE_MINERU},
+        reasons=reasons,
     )
 
 
@@ -106,15 +121,54 @@ def remap(result: ParseResult, mapping: Dict[int, int]) -> None:
         except (TypeError, ValueError):
             return page
 
+    def known(pages) -> list:
+        return sorted(mapping[p] for p in pages if p in mapping)
+
+    # Блок со страницей, которой в частичном PDF нет, перевести некуда:
+    # номер исходной страницы у него был бы выдуман. Блок выбрасывается, а
+    # страницы MinerU, оставшиеся без блоков, помечаются неразобранными —
+    # иначе потеря была бы невидима.
+    outside = [b for b in result.blocks if b.page not in mapping]
+    if outside:
+        logger.warning(
+            "MinerU вернул блоки вне частичного PDF (стр. %s из %d) — выброшены",
+            sorted({b.page for b in outside}), len(mapping),
+        )
+        result.blocks = [b for b in result.blocks if b.page in mapping]
+        covered = {b.page for b in result.blocks} | set(result.confirmed_blank_pages)
+        result.failed_pages = sorted(set(result.failed_pages) | (set(mapping) - covered))
+
     for block in result.blocks:
         block.page = to_source(block.page)
         for line in block.lines or ():
             if isinstance(line, dict) and "page" in line:
                 line["page"] = to_source(line["page"])
-    result.failed_pages = sorted(to_source(p) for p in result.failed_pages)
-    result.confirmed_blank_pages = sorted(to_source(p) for p in result.confirmed_blank_pages)
-    result.unread_text_pages = sorted(to_source(p) for p in result.unread_text_pages)
-    result.text_layer_chars = {to_source(p): c for p, c in result.text_layer_chars.items()}
+    result.failed_pages = known(result.failed_pages)
+    result.confirmed_blank_pages = known(result.confirmed_blank_pages)
+    result.unread_text_pages = known(result.unread_text_pages)
+    result.text_layer_chars = {mapping[p]: c for p, c in result.text_layer_chars.items() if p in mapping}
+
+
+def _asset_prefix(context: DocumentContext) -> str:
+    """Каталог ассетов документа (`asset_prefix` задачи), иначе общий."""
+    prefix = (context.metadata or {}).get("asset_prefix") or f"{settings.ASSETS_PREFIX.rstrip('/')}/"
+    return prefix if prefix.endswith("/") else prefix + "/"
+
+
+@contextlib.contextmanager
+def stored(storage: Any, uri: str, data: bytes):
+    """
+    Временный файл в хранилище на время разбора: MinerU читает файл по URI,
+    а не принимает байты. Удаляется и после успеха, и после отказа.
+    """
+    storage.write_file(uri, data)
+    try:
+        yield uri
+    finally:
+        try:
+            storage.delete_file(uri)
+        except Exception as exc:  # noqa: BLE001 — неудаление не роняет разбор
+            logger.warning("Временный файл %s не удалён: %s", uri, exc)
 
 
 def run(context: DocumentContext, page_plan: PagePlan, parse_subset) -> ParseResult:
@@ -127,20 +181,24 @@ def run(context: DocumentContext, page_plan: PagePlan, parse_subset) -> ParseRes
     from core.ladder.strategies.native_text import PdfTextLayerStrategy
 
     layer = context.text_layer
-    if layer is None:
-        raise ValueError("У документа нет текстового слоя")
+    try:
+        if layer is None:
+            raise ValueError("у документа нет текстового слоя")
+        subset = subset_pdf(context.data, page_plan.mineru_pages)
+    except Exception as exc:  # noqa: BLE001 — деление не удалось: MinerU читает файл целиком
+        logger.warning("Постраничный маршрут %s не собран (%s) — MinerU читает файл целиком",
+                       context.uri, exc)
+        return parse_subset(context.uri, context.file_type, context.metadata)
     verdict = text_layer_route.analyse(context, context.drawing_verdicts)
 
-    subset = subset_pdf(context.data, page_plan.mineru_pages)
     digest = hashlib.sha256(subset).hexdigest()[:16]
-    uri = f"{settings.ASSETS_PREFIX.rstrip('/')}/page-route/{digest}.pdf"
-    context.storage.write_file(uri, subset)
+    uri = f"{_asset_prefix(context)}page-route/{digest}.pdf"
     logger.info(
         "Постраничный маршрут %s: по слою стр. %s, в MinerU стр. %s",
         context.uri, page_plan.text_pages, page_plan.mineru_pages,
     )
-
-    result = parse_subset(uri, "pdf", context.metadata)
+    with stored(context.storage, uri, subset):
+        result = parse_subset(uri, "pdf", context.metadata)
     mapping = {index + 1: page for index, page in enumerate(page_plan.mineru_pages)}
     remap(result, mapping)
 

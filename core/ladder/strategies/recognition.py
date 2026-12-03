@@ -250,7 +250,15 @@ class RestoreThenLayoutStrategy(Strategy):
             uri=uri, file_type=file_type, metadata=context.metadata,
             storage=context.storage, data=restored,
         )
-        result = self.layout.run(restored_context)
+        try:
+            result = self.layout.run(restored_context)
+        finally:
+            # Выправленный растр нужен только на время разбора: прежде он
+            # оставался в хранилище навсегда.
+            try:
+                context.storage.delete_file(uri)
+            except Exception as exc:  # noqa: BLE001 — неудаление не роняет разбор
+                logger.warning("Выправленный файл %s не удалён: %s", uri, exc)
         for block in result.blocks:
             block.method = self.method
         result.parser_name = self.name

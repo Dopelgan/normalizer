@@ -34,6 +34,9 @@ class Storage:
         self.files[uri] = data
         return uri
 
+    def delete_file(self, uri):
+        self.files.pop(uri, None)
+
 
 class MinerUStub:
     """Как MinerU: блок на страницу присланного PDF, номера — его собственные."""
@@ -192,7 +195,212 @@ class TestCacheKey:
     def test_page_route_in_key_only_when_on(self, monkeypatch):
         from core.ladder import result_cache
 
+        monkeypatch.setattr(settings, "LADDER_TEXT_LAYER_ROUTE", True)
         monkeypatch.setattr(settings, "LADDER_PAGE_ROUTE", False)
         assert "LADDER_PAGE_ROUTE" not in result_cache.settings_snapshot()
         monkeypatch.setattr(settings, "LADDER_PAGE_ROUTE", True)
+        assert result_cache.settings_snapshot()["LADDER_PAGE_ROUTE"] is True
+
+
+# ---------------------------------------------------------------- доработки
+from core.ladder.base import Strategy  # noqa: E402
+from core.ladder import result_cache  # noqa: E402
+from tests.unit.test_ladder_text_layer_route import gost_text_pdf  # noqa: E402
+
+
+class Failing(MinerUStub):
+    def __init__(self, storage, exc):
+        super().__init__(storage)
+        self.exc = exc
+
+    def parse(self, uri, file_type, metadata=None):
+        self.calls.append((uri, self.storage.read_bytes(uri)))
+        raise self.exc
+
+
+class FullOcr(Strategy):
+    """Заглушка уровня 4: плоское распознавание каждой страницы."""
+
+    level = 4
+    name = "plain_ocr"
+    method = "tesseract"
+    exhaustive = False
+
+    def applicable(self, context):
+        return True
+
+    def run(self, context):
+        document = fitz.open(stream=context.data, filetype="pdf")
+        blocks = [ParsedBlock(type="text", text=f"ocr page {i + 1} " * 30, page=i + 1,
+                              confidence=0.8, is_fallback=True)
+                  for i in range(document.page_count)]
+        return self.build_result(blocks, source_kind="scanned_pdf", is_fallback=True,
+                                 page_count=document.page_count)
+
+
+def run_with(data, mineru, with_ocr=False):
+    storage = mineru.storage
+    storage.files["documents/x"] = data
+    strategies = [PdfTextLayerStrategy(), LayoutStrategy(provider=mineru, storage=storage)]
+    if with_ocr:
+        strategies.insert(1, FullOcr())
+    router = LadderRouter(strategies=strategies, enabled_levels=[1, 2, 3, 4, 5, 6, 7])
+    context = DocumentContext(uri="documents/x", file_type="pdf",
+                              metadata={"asset_prefix": "assets/doc-1/"}, storage=storage, data=data)
+    return router.parse(context), context
+
+
+def concat(*parts):
+    document = fitz.open()
+    for part in parts:
+        document.insert_pdf(fitz.open(stream=part, filetype="pdf"), from_page=0, to_page=0)
+    return document.tobytes()
+
+
+def text_page():
+    document = fitz.open()
+    _text(document.new_page(), rows=30)
+    return document.tobytes()
+
+
+class TestDemotedDrawingSheet:
+    def test_framed_sheet_with_dense_text_goes_to_mineru(self, flags_on):
+        # Лист в рамке со штампом, плотным текстом и мелким эскизом: прежний
+        # детектор считает его чертежом, `analyse_page` — текстом.
+        document = fitz.open(stream=gost_text_pdf(pages=1), filetype="pdf")
+        page = document[0]
+        for k in range(6):
+            page.draw_line((400 + k * 10, 600), (410 + k * 10, 600))
+        sheet = document.tobytes()
+        data = concat(table_pdf(), sheet, text_page())
+        result, context = run_with(data, MinerUStub(Storage()))
+        assert context.drawing_verdicts[2].is_drawing
+        assert page_route.plan(context).mineru_pages == [2]
+        assert result.ladder["page_routes"]["2"] == "mineru"
+
+
+class TestSubsetFile:
+    def test_no_file_left_after_success(self, flags_on):
+        storage = Storage()
+        stub = MinerUStub(storage)
+        run_with(mixed_document(), stub)
+        ((uri, _),) = stub.calls
+        assert uri.startswith("assets/doc-1/page-route/")
+        assert set(storage.files) == {"documents/x"}
+
+    def test_no_file_left_after_failure(self, flags_on):
+        storage = Storage()
+        stub = Failing(storage, RuntimeError("MinerU упал"))
+        run_with(mixed_document(), stub)
+        assert stub.calls and set(storage.files) == {"documents/x"}
+
+    def test_level6_restored_file_is_removed(self, monkeypatch):
+        from core.ladder.strategies import recognition
+        from core.ladder import restoration
+
+        storage = Storage()
+
+        class Layout:
+            def run(self, context):
+                assert context.uri in storage.files
+                raise ValueError("разбор не удался")
+
+        monkeypatch.setattr(restoration, "restore", lambda data, pdf=False: (b"png", ["deskew"]))
+        monkeypatch.setattr(recognition.RestoreThenLayoutStrategy, "_quality_after",
+                            staticmethod(lambda sample, signals: 0.9))
+        strategy = recognition.RestoreThenLayoutStrategy(layout=Layout())
+        context = DocumentContext(uri="documents/x.png", file_type="png", metadata={},
+                                  storage=storage, data=b"\x89PNG\r\n\x1a\n")
+        context._classification = type("C", (), {"raster_quality": 0.1, "signals": {}})()
+        with pytest.raises(ValueError):
+            strategy.run(context)
+        assert storage.files == {}
+
+
+class TestSplitFailure:
+    def test_broken_subset_falls_back_to_whole_file(self, flags_on, monkeypatch):
+        storage = Storage()
+        stub = MinerUStub(storage)
+        data = mixed_document()
+
+        def broken(data, pages):
+            raise RuntimeError("файл не делится (зашифрован)")
+
+        monkeypatch.setattr(page_route, "subset_pdf", broken)
+        result, _ = run_with(data, stub)
+        ((uri, _),) = stub.calls
+        assert uri == "documents/x"
+        assert "page_routes" not in result.ladder
+        assert {b.page for b in result.blocks} == {1, 2, 3, 4, 5}
+
+    def test_no_text_layer_falls_back(self, flags_on):
+        storage = Storage({"documents/x": b"not a pdf"})
+        stub = MinerUStub(storage)
+        stub.parse = lambda uri, file_type, metadata=None: (stub.calls.append(uri), ParseResult())[1]
+        context = DocumentContext(uri="documents/x", file_type="pdf", metadata={}, storage=storage,
+                                  data=b"not a pdf")
+        plan = page_route.PagePlan(text_pages=[1], blank_pages=[], mineru_pages=[2])
+        page_route.run(context, plan, stub.parse)
+        assert stub.calls == ["documents/x"]
+
+
+class TestRemap:
+    def test_non_contiguous_pages_and_outside_blocks(self):
+        mapping = {1: 1, 2: 4, 3: 7}
+        result = ParseResult(
+            blocks=[ParsedBlock(type="text", text=f"p{p}", page=p,
+                                lines=[{"text": "x", "bbox": [0, 0, 1, 1], "source": "m", "page": p}])
+                    for p in (1, 3, 5)],
+            failed_pages=[9], unread_text_pages=[3], text_layer_chars={1: 10, 2: 0, 3: 5},
+        )
+        page_route.remap(result, mapping)
+        assert [b.page for b in result.blocks] == [1, 7]
+        assert [b.lines[0]["page"] for b in result.blocks] == [1, 7]
+        # Блок со стр. 5 выброшен; стр. 2 частичного PDF (исходная 4) без блоков.
+        assert result.failed_pages == [4]
+        assert result.unread_text_pages == [7]
+        assert result.text_layer_chars == {1: 10, 4: 0, 7: 5}
+
+    def test_pages_1_4_7_end_to_end(self, flags_on):
+        data = concat(drawing_pdf(), text_page(), text_page(), scan_pdf(), text_page(),
+                      text_page(), stamp_pdf())
+        storage = Storage()
+        stub = MinerUStub(storage)
+        result, context = run_with(data, stub)
+        assert page_route.plan(context).mineru_pages == [1, 4, 7]
+        assert fitz.open(stream=stub.calls[0][1], filetype="pdf").page_count == 3
+        mineru = [b for b in result.blocks if b.method == "mineru_ocr"]
+        assert [b.page for b in mineru] == [1, 4, 7]
+        assert [line["page"] for b in mineru for line in b.lines] == [1, 4, 7]
+        assert result.failed_pages == []
+        assert [b.page for b in result.blocks] == sorted(b.page for b in result.blocks)
+
+
+class TestMinerUFailures:
+    def test_timeout_is_degraded_complete_and_not_cached(self, flags_on):
+        import requests
+
+        storage = Storage()
+        result, _ = run_with(mixed_document(), Failing(storage, requests.exceptions.Timeout("timeout")),
+                             with_ocr=True)
+        assert any(a.get("level") == 5 and a.get("error") for a in result.ladder["attempts"])
+        assert result.degraded
+        assert {b.page for b in result.blocks} == {1, 2, 3, 4, 5}
+        assert not result_cache.cacheable(result)
+
+    def test_exception_fails_level5_and_coverage_shows_it(self, flags_on):
+        storage = Storage()
+        result, _ = run_with(mixed_document(), Failing(storage, RuntimeError("500")))
+        assert any(a.get("level") == 5 and a.get("error") for a in result.ladder["attempts"])
+        # Скан (стр. 3) никто не прочитал: страница не покрыта.
+        assert 3 not in set(result.pages()) | set(result.confirmed_blank_pages)
+        assert not result_cache.cacheable(result)
+
+
+class TestCacheKeyNeedsTextRoute:
+    def test_page_route_hidden_without_text_layer_route(self, monkeypatch):
+        monkeypatch.setattr(settings, "LADDER_PAGE_ROUTE", True)
+        monkeypatch.setattr(settings, "LADDER_TEXT_LAYER_ROUTE", False)
+        assert "LADDER_PAGE_ROUTE" not in result_cache.settings_snapshot()
+        monkeypatch.setattr(settings, "LADDER_TEXT_LAYER_ROUTE", True)
         assert result_cache.settings_snapshot()["LADDER_PAGE_ROUTE"] is True
