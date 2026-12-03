@@ -2,35 +2,40 @@
 Маршрут по текстовому слою: «цифровой» PDF без MinerU (`LADDER_TEXT_LAYER_ROUTE`).
 
 Зачем. Загрузка большого архива упирается в видеокарту, а немалая часть
-PDF — документы, сохранённые из текстового редактора: текст лежит в файле
-целиком, картинок почти нет. Простой такой документ лестница и так
-заканчивает на уровне 2. Но стоит на странице появиться рамке таблицы
-(`_looks_structured`, шесть и больше прямых отрезков), жанр становится
-`mixed`, текстовый слой получает штраф за структурную неполноту, и
-документ уходит в MinerU — только ради того, чтобы вернуть таблицу, сетка
-которой лежит в том же файле векторными линиями.
+PDF — документы, сохранённые из текстового редактора или САПР: текст лежит
+в файле целиком. Простой такой документ лестница и так заканчивает на
+уровне 2. Но стоит на странице появиться рамке таблицы (`_looks_structured`),
+жанр становится `mixed`, слой получает штраф за структурную неполноту, и
+документ уходит в MinerU — только ради таблицы, сетка которой лежит в том же
+файле векторными линиями. Здесь такие таблицы собираются из самого файла
+(PyMuPDF `find_tables`), текст вне таблиц — из слоя, как на уровне 2.
 
-Здесь таблицы с линейной сеткой собираются из самого файла (PyMuPDF
-`find_tables`), текст вне таблиц — из слоя, как на уровне 2. Если таблица
-нашлась, уровень 2 приносит структуру и лестница на нём останавливается.
+Решение принимается по каждой странице (`analyse_page`), а документ идёт по
+слою, только если все его страницы — текстовые или пустые. Разбор части
+страниц через MinerU и сшивка с остальными здесь не делаются: уровень 5,
+сверка со слоем и чертёжная ветка работают с документом целиком, и
+постраничная сшивка затронула бы их все. Поэтому одна страница для MinerU —
+и весь документ идёт прежним путём.
 
-Отбор осторожный, решение по каждой странице, и одна неподходящая страница
-отправляет весь документ прежним путём:
+Страница уходит в MinerU (в сомнении — тоже в MinerU):
 
-* источник — векторный текст, ни одной страницы-чертежа, ни рамки формата,
-  ни сетки основной надписи (лист в рамке ЕСКД читает MinerU и чертёжная
-  ветка);
-* лист не крупнее A3 (`_MAX_PAGE_SIDE_PT`): крупный формат — почти всегда
-  чертёж или схема, даже если детектор промолчал;
-* самая большая картинка закрывает не больше
-  `LADDER_TEXT_LAYER_ROUTE_MAX_IMAGE_SHARE` страницы: текст внутри картинки
-  слой не видит;
-* на каждой странице настоящий текст (не скан с наложенной надписью);
-  страница без текста допускается только пустой: без картинок и почти без
-  графики. Такие страницы уходят в `confirmed_blank_pages`, иначе лестница
-  сочла бы их непокрытыми и пошла выше. Долю «почти все страницы с
-  текстом» здесь не заводить: страница без текста и с содержимым осталась
-  бы непокрытой, и лестница всё равно пошла бы в MinerU.
+* повёрнута (/Rotate): `find_tables` отдаёт там сетку в неповёрнутой
+  системе, строки и колонки меняются местами;
+* крупнее A3, или её считает чертежом прежний детектор (`vector_drawing`);
+* на ней есть картинка не меньше `LADDER_TEXT_LAYER_ROUTE_IMAGE_SHARE`
+  страницы или со стороной от `LADDER_TEXT_LAYER_ROUTE_IMAGE_PX` пикселей —
+  в такой картинке может быть текст (штамп электронной подписи, печать),
+  которого слой не видит;
+* это скан (нет текста или только наложенная надпись), а не пустой лист;
+* признаки чертежа вне таблиц, основной надписи и полей подшивки:
+  наклонные отрезки и кривые (штриховка, окружности, выноски), короткие
+  отрезки вне таблиц, повёрнутый текст, размерные надписи (Ø, ±, R5,
+  M12x1,5, 45°, H7/f7, отдельные числа короткой строкой). Сильный признак
+  отправляет страницу в MinerU всегда; слабый — если текста на странице
+  мало (страница не текстовая).
+
+Рамка формата и основная надпись сами по себе чертежом не делают: у
+текстовых документов по ГОСТ 2.105 они тоже есть. Решает содержимое листа.
 
 Флаг выключен — модуль ничего не делает, уровень 2 прежний.
 """
@@ -38,6 +43,8 @@ PDF — документы, сохранённые из текстового р�
 from __future__ import annotations
 
 import logging
+import math
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -52,35 +59,115 @@ from core.models.parse_result import ParsedBlock
 
 logger = logging.getLogger(__name__)
 
+ROUTE_TEXT = "text"
+ROUTE_BLANK = "blank"
+ROUTE_MINERU = "mineru"
+
 # Длинная сторона A3 — 420 мм, 1191 пт; запас на поля печати и округление.
 _MAX_PAGE_SIDE_PT = 1250.0
 
 # Пустая страница: векторных путей не больше этого (колонтитульная линейка,
-# пара отрезков). Страница без текста, но с графикой — схема, у которой
-# надписи могли уйти в кривые; её читает MinerU.
+# пара отрезков).
 _BLANK_MAX_PATHS = 20
 
-# Сетка основной надписи: столько линий в углу листа — штамп
-# (`vector_drawing._title_block_lines`, там это полный балл). Порог 3 там
-# даёт часть балла и срабатывает на обычной таблице в правом нижнем углу.
-_TITLE_BLOCK_LINES = 6
+# Зона основной надписи в пунктах от правого нижнего угла (185 × 55 мм по
+# ГОСТ 2.104 с запасом) и полоса полей подшивки слева (графы «Инв. № подл.»,
+# «Подп. и дата» — повёрнутый текст, который у текстового документа тоже есть).
+_TITLE_BLOCK_W_PT = 540.0
+_TITLE_BLOCK_H_PT = 170.0
+_BINDING_STRIP_SHARE = 0.12
+
+# Таблица шире и выше этой доли страницы — это рамка формата с графами, а
+# не таблица: текст листа оказался бы в одной ячейке.
+_FRAME_TABLE_SHARE = 0.85
+
+# Отрезок длиннее этой доли стороны листа — рамка, линейка, граница
+# колонтитула; в плотности графики не считается.
+_LONG_SEGMENT_SHARE = 0.5
+# Короткий отрезок — короче этой доли диагонали листа.
+_SHORT_SEGMENT_SHARE = 0.03
+# Отклонение от горизонтали или вертикали, после которого отрезок наклонный.
+_ORTHO_TOLERANCE_DEG = 2.0
+
+# Пороги признаков чертежа: (сильный, слабый).
+_SLANTED = (30, 8)          # наклонные отрезки и кривые
+_SHORT_ORTHO = (40, 15)     # короткие прямые отрезки вне таблиц
+_DIM_LINES = (4, 2)         # строки — одна размерная надпись или число
+_DIM_TOKENS = (6, 3)        # размерные обозначения в тексте листа
+_ROTATED = (3, 1)           # повёрнутые строки вне полей подшивки
+
+# Страница текстовая, если вне таблиц и штампа на ней столько символов.
+_TEXT_DOMINANT_CHARS = 600
+
+# Размерные обозначения: диаметр, допуск, радиус, резьба, угол, посадка,
+# размер «A×B».
+_DIM_TOKEN = re.compile(
+    r"[Ø⌀]\s?\d"
+    r"|±\s?\d"
+    r"|(?<![\w])R\s?\d+(?:[.,]\d+)?(?![\w])"
+    r"|(?<![\w])[MМ]\d{1,3}(?:\s?[xх×]\s?\d+(?:[.,]\d+)?)?(?![\w])"
+    r"|\d+(?:[.,]\d+)?\s?°"
+    r"|(?<![\w])[A-HJ-ZА-Я]{1,2}\d{1,2}\s?/\s?[a-hj-zа-я]{1,2}\d{1,2}(?![\w])"
+    r"|\d\s?[×]\s?\d"
+)
+# Строка, вся состоящая из размера или числа: «Ø20», «R5», «120±0,5», «45°».
+_DIM_LINE = re.compile(r"^[\dØ⌀±RМMxх×°.,/\-+()\sHhfgjksJKS*]{1,16}$")
+
+
+@dataclass
+class PageVerdict:
+    """Решение по странице и признаки, по которым оно принято."""
+
+    page: int
+    route: str
+    reason: str = ""
+    # Есть признаки чертежа (сильные или слабые): такая страница по слою не идёт.
+    drawing_signal: bool = False
+    signals: Dict[str, Any] = field(default_factory=dict)
+    # На странице есть то, чего слой не прочтёт (чертёж, картинка, скан).
+    # Повёрнутая текстовая страница в MinerU идёт только ради таблиц, и
+    # прежний уровень 2 читает её текст целиком.
+    needs_layout: bool = False
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "page": self.page, "route": self.route, "reason": self.reason,
+            "drawing_signal": self.drawing_signal, "needs_layout": self.needs_layout,
+            "signals": dict(self.signals),
+        }
 
 
 @dataclass
 class RouteVerdict:
-    """Решение по документу и признаки, по которым оно принято."""
+    """Решение по документу: по слою только если все страницы текст или пусты."""
 
     eligible: bool
     reason: str = ""
-    text_pages: int = 0
-    blank_pages: List[int] = field(default_factory=list)
+    pages: List[PageVerdict] = field(default_factory=list)
+    # Таблицы с линейной сеткой: страница -> [(рамка в долях страницы, строки)].
+    tables: Dict[int, List[Tuple[List[float], List[List[str]]]]] = field(default_factory=dict)
+
+    @property
+    def text_pages(self) -> List[int]:
+        return [p.page for p in self.pages if p.route == ROUTE_TEXT]
+
+    @property
+    def blank_pages(self) -> List[int]:
+        return [p.page for p in self.pages if p.route == ROUTE_BLANK]
+
+    @property
+    def mineru_pages(self) -> List[int]:
+        return [p.page for p in self.pages if p.route == ROUTE_MINERU]
+
+    @property
+    def needs_layout(self) -> bool:
+        return any(p.needs_layout for p in self.pages)
 
     def as_dict(self) -> Dict[str, Any]:
         return {
             "eligible": self.eligible,
             "reason": self.reason,
-            "text_pages": self.text_pages,
-            "blank_pages": list(self.blank_pages),
+            "pages": [p.as_dict() for p in self.pages],
         }
 
 
@@ -89,14 +176,37 @@ def enabled() -> bool:
 
 
 def verdict(context: DocumentContext) -> RouteVerdict:
-    """Годится ли документ для маршрута по текстовому слою. Флаг не проверяет."""
+    """
+    Годится ли документ для маршрута по текстовому слою. Флаг не проверяет:
+    отчёт оператора (`tools/textlayer_route_report.py`) зовёт его и без флага.
+    Решение запоминается на контексте — документ разбирается один раз.
+    """
     classification = context.classification
     if classification.source != SOURCE_VECTOR_TEXT:
         return RouteVerdict(False, f"источник {classification.source}")
     if classification.genre not in (GENRE_TEXT, GENRE_MIXED):
         return RouteVerdict(False, f"жанр {classification.genre}")
-    if classification.signals.get("drawing_pages"):
-        return RouteVerdict(False, "есть страницы-чертежи")
+    return analyse(context, context.drawing_verdicts)
+
+
+def analyse(context: DocumentContext, drawing: Optional[Dict[int, Any]]) -> RouteVerdict:
+    """
+    Постраничный разбор документа без классификации: его зовёт и сама
+    классификация (`context._classify_pdf`), поэтому жанр здесь не читается.
+    Результат запоминается на контексте.
+    """
+    cached = getattr(context, "_text_layer_route", None)
+    if cached is not None:
+        return cached
+    result = _analyse(context, drawing or {})
+    try:
+        context._text_layer_route = result
+    except AttributeError:  # pragma: no cover — чужой контекст без атрибутов
+        pass
+    return result
+
+
+def _analyse(context: DocumentContext, drawing: Dict[int, Any]) -> RouteVerdict:
     layer = context.text_layer
     if layer is None or not layer.page_count:
         return RouteVerdict(False, "нет текстового слоя")
@@ -104,85 +214,229 @@ def verdict(context: DocumentContext) -> RouteVerdict:
     if pages != layer.page_count:
         return RouteVerdict(False, "число страниц слоя и файла разное")
 
-    verdicts = context.drawing_verdicts or {}
-    max_image = float(settings.LADDER_TEXT_LAYER_ROUTE_MAX_IMAGE_SHARE)
-    text_pages = 0
-    blank: List[int] = []
-    for page in range(1, pages + 1):
-        width, height = layer.page_sizes.get(page, (0.0, 0.0))
-        if max(width, height) > _MAX_PAGE_SIDE_PT:
-            return RouteVerdict(False, f"стр. {page}: формат крупнее A3")
-        signals = getattr(verdicts.get(page), "signals", None)
-        if signals is None:
-            # Детектор страницу не оценил — признаков листа нет, решать
-            # вслепую нельзя.
-            return RouteVerdict(False, f"стр. {page}: нет признаков листа")
-        if signals.get("format_frame") or signals.get("text_in_frame"):
-            return RouteVerdict(False, f"стр. {page}: рамка формата")
-        if int(signals.get("title_block_lines") or 0) >= _TITLE_BLOCK_LINES:
-            return RouteVerdict(False, f"стр. {page}: сетка основной надписи")
-        image_share = layer.image_share.get(page, 0.0)
-        if image_share > max_image:
-            return RouteVerdict(False, f"стр. {page}: картинка {image_share:.2f} страницы")
-        if layer.char_count(page) > 0 and not layer.overlay_only(page):
-            text_pages += 1
-            continue
-        if image_share > 0 or int(signals.get("vector_paths") or 0) > _BLANK_MAX_PATHS:
-            return RouteVerdict(False, f"стр. {page}: без текста, но с графикой")
-        blank.append(page)
+    from core.providers.text_layer import open_pdf
 
-    if not text_pages:
-        return RouteVerdict(False, "ни одной страницы с текстом", 0, blank)
-    return RouteVerdict(True, "", text_pages, blank)
+    document = open_pdf(context.data)
+    if document is None:
+        return RouteVerdict(False, "файл не открылся")
+    verdicts: List[PageVerdict] = []
+    tables: Dict[int, List[Tuple[List[float], List[List[str]]]]] = {}
+    try:
+        for page_no in range(1, pages + 1):
+            try:
+                page_verdict, page_tables = analyse_page(
+                    document[page_no - 1], page_no, layer, drawing.get(page_no))
+            except Exception as exc:  # noqa: BLE001 — непонятная страница идёт в MinerU
+                page_verdict, page_tables = PageVerdict(
+                    page_no, ROUTE_MINERU, f"страница не разобрана: {type(exc).__name__}",
+                    needs_layout=True), []
+            verdicts.append(page_verdict)
+            if page_tables:
+                tables[page_no] = page_tables
+    finally:
+        document.close()
+
+    to_mineru = [v for v in verdicts if v.route == ROUTE_MINERU]
+    if to_mineru:
+        first = to_mineru[0]
+        return RouteVerdict(
+            False, f"стр. {first.page}: {first.reason}"
+            + (f" (и ещё {len(to_mineru) - 1} стр.)" if len(to_mineru) > 1 else ""),
+            verdicts,
+        )
+    if not any(v.route == ROUTE_TEXT for v in verdicts):
+        return RouteVerdict(False, "ни одной страницы с текстом", verdicts)
+    return RouteVerdict(True, "", verdicts, tables)
+
+
+# ===========================================================================
+# Страница
+# ===========================================================================
+
+def analyse_page(page: Any, page_no: int, layer: Any, drawing: Any = None) -> Tuple[PageVerdict, list]:
+    """Решение по одной странице и её таблицы (если страница идёт по слою)."""
+    width, height = float(page.rect.width), float(page.rect.height)
+    signals: Dict[str, Any] = {"size_pt": [round(width), round(height)]}
+
+    def mineru(reason: str, drawing_signal: bool = False, needs_layout: bool = True) -> Tuple[PageVerdict, list]:
+        return PageVerdict(page_no, ROUTE_MINERU, reason, drawing_signal, signals, needs_layout), []
+
+    if int(getattr(page, "rotation", 0) or 0) % 360:
+        return mineru("страница повёрнута", needs_layout=False)
+    if max(width, height) > _MAX_PAGE_SIDE_PT:
+        return mineru("формат крупнее A3", drawing_signal=True)
+
+    image = _largest_image(page, width * height)
+    signals["image_share"], signals["image_px"] = image
+    if (image[0] >= float(settings.LADDER_TEXT_LAYER_ROUTE_IMAGE_SHARE)
+            or image[1] >= int(settings.LADDER_TEXT_LAYER_ROUTE_IMAGE_PX)):
+        return mineru("картинка, в которой может быть текст")
+
+    drawings = page.get_drawings()
+    chars = layer.char_count(page_no)
+    signals["chars"] = chars
+    if layer.overlay_only(page_no):
+        return mineru("скан с наложенной надписью")
+    if chars <= 0:
+        if image[0] > 0 or len(drawings) > _BLANK_MAX_PATHS:
+            return mineru("без текста, но с графикой", drawing_signal=len(drawings) > _BLANK_MAX_PATHS)
+        return PageVerdict(page_no, ROUTE_BLANK, "пустая", False, signals), []
+
+    tables = _tables(page, width, height)
+    boxes = [box for box, _ in tables]
+    framed = bool(drawing is not None and (
+        (getattr(drawing, "signals", None) or {}).get("format_frame")
+        or int((getattr(drawing, "signals", None) or {}).get("title_block_lines") or 0) >= 3))
+    signals["frame"] = framed
+    signals["tables"] = len(tables)
+
+    def excluded(x: float, y: float) -> bool:
+        """Точка в долях страницы внутри таблицы или основной надписи."""
+        if any(b[0] - 0.003 <= x <= b[2] + 0.003 and b[1] - 0.003 <= y <= b[3] + 0.003 for b in boxes):
+            return True
+        return framed and x >= 1 - _TITLE_BLOCK_W_PT / width and y >= 1 - _TITLE_BLOCK_H_PT / height
+
+    geometry = _geometry(drawings, width, height, excluded)
+    signals.update(geometry)
+    text = _text_signals(layer.lines(page_no), excluded)
+    signals.update(text)
+
+    checks = (
+        ("наклонные отрезки и кривые", geometry["slanted"], _SLANTED),
+        ("короткие отрезки вне таблиц", geometry["short_ortho"], _SHORT_ORTHO),
+        ("размерные надписи отдельными строками", text["dim_lines"], _DIM_LINES),
+        ("размерные обозначения", text["dim_tokens"], _DIM_TOKENS),
+        ("повёрнутый текст", text["rotated_lines"], _ROTATED),
+    )
+    strong = [name for name, value, (hard, _) in checks if value >= hard]
+    weak = [name for name, value, (_, soft) in checks if value >= soft]
+    if strong:
+        return mineru("признак чертежа: " + ", ".join(strong), drawing_signal=True)
+    if weak and text["free_chars"] < _TEXT_DOMINANT_CHARS:
+        return mineru("не уверен, текста мало: " + ", ".join(weak), drawing_signal=True)
+    if drawing is not None and getattr(drawing, "is_drawing", False):
+        # Прежний детектор считает лист чертежом. Его балл набирают и рамка
+        # с основной надписью, которые есть у текстовых документов по
+        # ГОСТ 2.105. Текстом такой лист признаётся, только если на нём нет
+        # ни одного, даже слабого, признака чертежа и текст преобладает.
+        signals["drawing_score"] = getattr(drawing, "score", None)
+        if weak or text["free_chars"] < _TEXT_DOMINANT_CHARS:
+            return mineru("детектор чертежей", drawing_signal=True)
+    if weak:
+        signals["weak"] = weak
+    return PageVerdict(page_no, ROUTE_TEXT, "текст", bool(weak), signals), tables
+
+
+def _largest_image(page: Any, area: float) -> Tuple[float, int]:
+    """Доля страницы под самой большой картинкой и её большая сторона в пикселях."""
+    share, pixels = 0.0, 0
+    try:
+        infos = page.get_image_info()
+    except Exception:  # noqa: BLE001 — не прочитали картинки: считаем, что они есть
+        return 1.0, 0
+    for info in infos:
+        bbox = info.get("bbox")
+        if bbox and area:
+            x0, y0, x1, y1 = bbox
+            share = max(share, abs((x1 - x0) * (y1 - y0)) / area)
+        pixels = max(pixels, int(info.get("width") or 0), int(info.get("height") or 0))
+    return round(min(1.0, share), 4), pixels
+
+
+def _geometry(drawings: Sequence[Dict[str, Any]], width: float, height: float, excluded) -> Dict[str, int]:
+    """Наклонные отрезки, кривые и короткие прямые отрезки вне таблиц и штампа."""
+    diagonal = math.hypot(width, height)
+    slanted = short = 0
+    for path in drawings:
+        for item in path.get("items") or ():
+            op = item[0]
+            if op == "c":
+                start, end = item[1], item[-1]
+                if not excluded((start.x + end.x) / 2 / width, (start.y + end.y) / 2 / height):
+                    slanted += 1
+                continue
+            if op == "l":
+                segments = [(item[1], item[2])]
+            elif op == "re":
+                r = item[1]
+                if r.width < 1.0 and r.height < 1.0:
+                    continue
+                segments = [((r.x0, r.y0), (r.x1, r.y0)), ((r.x1, r.y0), (r.x1, r.y1)),
+                            ((r.x1, r.y1), (r.x0, r.y1)), ((r.x0, r.y1), (r.x0, r.y0))]
+            elif op == "qu":
+                q = item[1]
+                segments = [(q.ul, q.ur), (q.ur, q.lr), (q.lr, q.ll), (q.ll, q.ul)]
+            else:
+                continue
+            for a, b in segments:
+                ax, ay = (a.x, a.y) if hasattr(a, "x") else a
+                bx, by = (b.x, b.y) if hasattr(b, "x") else b
+                dx, dy = bx - ax, by - ay
+                length = math.hypot(dx, dy)
+                if length < 1.0:
+                    continue
+                if excluded((ax + bx) / 2 / width, (ay + by) / 2 / height):
+                    continue
+                angle = math.degrees(math.atan2(abs(dy), abs(dx)))
+                ortho = angle <= _ORTHO_TOLERANCE_DEG or angle >= 90 - _ORTHO_TOLERANCE_DEG
+                if not ortho:
+                    slanted += 1
+                elif (abs(dx) >= width * _LONG_SEGMENT_SHARE
+                      or abs(dy) >= height * _LONG_SEGMENT_SHARE):
+                    continue
+                elif length < diagonal * _SHORT_SEGMENT_SHARE:
+                    short += 1
+    return {"slanted": slanted, "short_ortho": short}
+
+
+def _text_signals(lines: Sequence[Any], excluded) -> Dict[str, int]:
+    """Размерные надписи, повёрнутый текст и объём текста вне таблиц и штампа."""
+    dim_lines = dim_tokens = rotated = free = 0
+    for line in lines:
+        cx, cy = line.center
+        if excluded(cx, cy):
+            continue
+        text = " ".join((line.text or "").split())
+        if not text:
+            continue
+        free += line.char_count()
+        dim_tokens += len(_DIM_TOKEN.findall(text))
+        if _DIM_LINE.match(text) and any(ch.isdigit() for ch in text):
+            dim_lines += 1
+        if line.is_rotated and cx > _BINDING_STRIP_SHARE:
+            rotated += 1
+    return {"dim_lines": dim_lines, "dim_tokens": dim_tokens,
+            "rotated_lines": rotated, "free_chars": free}
 
 
 # ===========================================================================
 # Таблицы из векторной сетки
 # ===========================================================================
 
-def find_tables(
-    data: bytes, pages: Sequence[int],
-) -> Optional[Dict[int, List[Tuple[List[float], List[List[str]]]]]]:
-    """
-    Таблицы с линейной сеткой по страницам: [(рамка в долях страницы, строки)].
-
-    `None` — маршрут не годится: файл не открылся, PyMuPDF не умеет
-    `find_tables` или страница повёрнута (/Rotate). На повёрнутой странице
-    `find_tables` отдаёт сетку в неповёрнутой системе — строки и колонки
-    таблицы меняются местами (проверено на альбомном листе), такую страницу
-    читает MinerU.
-    """
-    from core.providers.text_layer import open_pdf
-
-    document = open_pdf(data)
-    if document is None:
-        return None
-    found: Dict[int, List[Tuple[List[float], List[List[str]]]]] = {}
+def _tables(page: Any, width: float, height: float) -> List[Tuple[List[float], List[List[str]]]]:
+    """Таблицы с линейной сеткой: [(рамка в долях страницы, строки)]."""
+    if not hasattr(page, "find_tables"):
+        return []
     try:
-        for page_no in pages:
-            page = document[page_no - 1]
-            if not hasattr(page, "find_tables") or int(getattr(page, "rotation", 0) or 0) % 360:
-                return None
-            try:
-                # Только линейная сетка: таблицу без линий по выравниванию
-                # текста PyMuPDF угадывает хуже, чем MinerU, и здесь её нет.
-                tables = page.find_tables(strategy="lines").tables
-            except Exception as exc:  # noqa: BLE001 — страница без таблиц, а не отказ уровня
-                logger.debug("Таблицы стр. %d не найдены: %s", page_no, exc)
-                continue
-            width, height = float(page.rect.width), float(page.rect.height)
-            for table in tables:
-                rows = [[_cell(cell) for cell in row] for row in (table.extract() or [])]
-                rows = [row for row in rows if any(row)]
-                if len(rows) < 2 or max(len(row) for row in rows) < 2:
-                    # Одна строка или одна колонка — рамка вокруг текста, не таблица.
-                    continue
-                x0, y0, x1, y1 = table.bbox
-                bbox = [x0 / width, y0 / height, x1 / width, y1 / height]
-                found.setdefault(page_no, []).append((bbox, rows))
-    finally:
-        document.close()
-    return found
+        # Только линейная сетка: таблицу без линий по выравниванию текста
+        # PyMuPDF угадывает хуже, чем MinerU, и здесь её нет.
+        found = page.find_tables(strategy="lines").tables
+    except Exception as exc:  # noqa: BLE001 — страница без таблиц, а не отказ уровня
+        logger.debug("Таблицы стр. не найдены: %s", exc)
+        return []
+    tables = []
+    for table in found:
+        rows = [[_cell(cell) for cell in row] for row in (table.extract() or [])]
+        rows = [row for row in rows if any(row)]
+        if len(rows) < 2 or max(len(row) for row in rows) < 2:
+            # Одна строка или одна колонка — рамка вокруг текста, не таблица.
+            continue
+        x0, y0, x1, y1 = table.bbox
+        bbox = [x0 / width, y0 / height, x1 / width, y1 / height]
+        if (bbox[2] - bbox[0]) > _FRAME_TABLE_SHARE and (bbox[3] - bbox[1]) > _FRAME_TABLE_SHARE:
+            continue
+        tables.append((bbox, rows))
+    return tables
 
 
 def _cell(value: Optional[str]) -> str:

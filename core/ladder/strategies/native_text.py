@@ -64,14 +64,7 @@ class PdfTextLayerStrategy(Strategy):
         if text_layer_route.enabled():
             route = text_layer_route.verdict(context)
             if route.eligible:
-                with_text = sorted(p for p in layer.pages if layer.char_count(p))
-                found = text_layer_route.find_tables(context.data, with_text)
-                if found is None:
-                    logger.info("Маршрут по слою не взят для %s: таблицы не читаются из файла",
-                                context.uri)
-                    route = None
-                else:
-                    tables = found
+                tables = route.tables
             else:
                 logger.info("Маршрут по слою не взят для %s: %s", context.uri, route.reason)
                 route = None
