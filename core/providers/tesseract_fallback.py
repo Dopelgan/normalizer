@@ -51,7 +51,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from core import deadline
 from core.config import settings
 from core.models.parse_result import ParsedBlock
-from core.providers import ocr_cleanup, ocr_model, per_line_language
+from core.providers import ocr_cleanup, ocr_model, ocr_remote, per_line_language
 from core.providers.storage import StorageProvider, StorageProviderFactory
 from core.providers.ocr_prepare import PreparedPage, prepare_page
 from core.workspace import temp_dir
@@ -586,12 +586,16 @@ class TesseractFallbackProvider:
         prepared = self._prepare(image, upscaled=max(image.width, image.height) > original_side)
         if prepared is not None:
             image = prepared.image
+        languages = ocr_model.languages(lang or self.lang)
+        config = f"--psm {psm}{ocr_model.tessdata_option()}"
         try:
-            data = pytesseract.image_to_data(
-                image, lang=ocr_model.languages(lang or self.lang),
-                config=f"--psm {psm}{ocr_model.tessdata_option()}",
-                output_type=pytesseract.Output.DICT,
-            )
+            # OCR_REMOTE_ENDPOINT: тот же вызов на удалённом CPU; None — читаем здесь.
+            data = ocr_remote.image_to_data(image, lang=languages, config=config)
+            if data is None:
+                data = pytesseract.image_to_data(
+                    image, lang=languages, config=config,
+                    output_type=pytesseract.Output.DICT,
+                )
         except SoftTimeLimitExceeded:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -702,11 +706,13 @@ class TesseractFallbackProvider:
         prepared = self._prepare(image, upscaled=max(image.width, image.height) > original_side)
         if prepared is not None:
             image = prepared.image
+        languages = ocr_model.languages(self.lang)
+        config = f"--psm {_page_psm()}{ocr_model.tessdata_option()}"
         try:
-            return pytesseract.image_to_string(
-                image, lang=ocr_model.languages(self.lang),
-                config=f"--psm {_page_psm()}{ocr_model.tessdata_option()}",
-            )
+            text = ocr_remote.image_to_string(image, lang=languages, config=config)
+            if text is not None:
+                return text
+            return pytesseract.image_to_string(image, lang=languages, config=config)
         except Exception as exc:  # noqa: BLE001
             logger.error("Ошибка OCR: %s", exc)
             return ""

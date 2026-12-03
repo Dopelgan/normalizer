@@ -1078,6 +1078,13 @@ class Settings(BaseSettings):
     # Память ограничена: в работе не больше этого числа страниц плюс одна
     # пачка рендера.
     TESSERACT_PAGE_WORKERS: int = 1
+    # Tesseract на удалённом CPU (ПК через туннель, tools/ocr_remote_server.py): пусто — выкл.
+    # Удалённо читается не больше OCR_REMOTE_MAX_INFLIGHT страниц сразу, остальные — здесь;
+    # сбой, таймаут или другая версия Tesseract — страница читается здесь (core/providers/ocr_remote.py).
+    OCR_REMOTE_ENDPOINT: str = ""
+    OCR_REMOTE_MAX_INFLIGHT: int = 8
+    OCR_REMOTE_TIMEOUT: int = 120
+    OCR_REMOTE_TOKEN: str = ""
     OCR_DPI: int = 200
     # Рисовать каждую страницу в разрешении её собственного растра, а не в
     # одном `OCR_DPI` на весь корпус (`core/providers/ocr_render.py`).
