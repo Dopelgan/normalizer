@@ -404,3 +404,49 @@ class TestCacheKeyNeedsTextRoute:
         assert "LADDER_PAGE_ROUTE" not in result_cache.settings_snapshot()
         monkeypatch.setattr(settings, "LADDER_TEXT_LAYER_ROUTE", True)
         assert result_cache.settings_snapshot()["LADDER_PAGE_ROUTE"] is True
+
+
+class TestRestoredFilePerJob:
+    def test_two_jobs_same_file_both_succeed(self, monkeypatch):
+        import threading
+
+        from core.ladder import restoration
+        from core.ladder.strategies import recognition
+
+        storage = Storage()
+        barrier = threading.Barrier(2)
+        seen = []
+
+        class Layout:
+            def run(self, context):
+                barrier.wait(timeout=5)
+                # Обе задачи держат свой файл одновременно; ни одна не
+                # удалила вход другой.
+                assert storage.read_bytes(context.uri) == b"png"
+                barrier.wait(timeout=5)
+                seen.append(context.uri)
+                return ParseResult(blocks=[ParsedBlock(type="text", text="x", page=1)])
+
+        monkeypatch.setattr(restoration, "restore", lambda data, pdf=False: (b"png", ["deskew"]))
+        monkeypatch.setattr(recognition.RestoreThenLayoutStrategy, "_quality_after",
+                            staticmethod(lambda sample, signals: 0.9))
+        errors = []
+
+        def job(doc):
+            try:
+                context = DocumentContext(uri=f"documents/{doc}.png", file_type="png",
+                                          metadata={"asset_prefix": f"assets/{doc}/"},
+                                          storage=storage, data=b"\x89PNG\r\n\x1a\n")
+                context._classification = type("C", (), {"raster_quality": 0.1, "signals": {}})()
+                recognition.RestoreThenLayoutStrategy(layout=Layout()).run(context)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=job, args=("same",)) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert errors == []
+        assert len(set(seen)) == 2
+        assert storage.files == {}

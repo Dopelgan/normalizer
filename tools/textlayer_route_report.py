@@ -232,7 +232,10 @@ def _page_route_totals(documents: List[Dict[str, Any]]) -> Dict[str, Any]:
             mineru += doc.get("page_count", 0)
             continue
         for page in doc["pages"]:
-            if page["route"] == route.ROUTE_TEXT:
+            # Лист, который прежний детектор считает чертежом, постраничный
+            # маршрут отдаёт MinerU (`analyse_page` при LADDER_PAGE_ROUTE).
+            demoted = (page.get("signals") or {}).get("drawing_score") is not None
+            if page["route"] == route.ROUTE_TEXT and not demoted:
                 text += 1
                 if drawing_signal(page):
                     unsafe.append({"file": doc["file"], "page": page["page"]})
@@ -267,6 +270,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     logging.basicConfig(level=logging.WARNING)
     settings.LADDER_TEXT_LAYER_ROUTE = True
+    # Разбор страниц не зависит от окружения: постраничный маршрут считается
+    # из тех же решений в `_page_route_totals`.
+    settings.LADDER_PAGE_ROUTE = False
     files = _files(args.paths, args.list_file)
     if not files:
         parser.error("нет ни одного PDF")

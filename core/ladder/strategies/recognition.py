@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 import logging
 from typing import Any, Dict, Optional
 
@@ -306,11 +307,15 @@ class RestoreThenLayoutStrategy(Strategy):
     def _store(context: DocumentContext, data: bytes, file_type: str = "png") -> str:
         """
         Выправленный растр кладётся рядом с ассетами: парсер читает файл из
-        хранилища по URI, а не принимает байты.
+        хранилища по URI, а не принимает байты. Путь свой у каждой задачи
+        (каталог ассетов документа и случайный суффикс): после разбора файл
+        удаляется, и общий путь по хешу удалил бы вход второй задачи с тем
+        же файлом, пока MinerU его читает.
         """
         digest = hashlib.sha256(data).hexdigest()[:16]
-        prefix = settings.ASSETS_PREFIX.rstrip("/")
-        uri = f"{prefix}/restored/{digest}.{file_type}"
+        prefix = ((context.metadata or {}).get("asset_prefix")
+                  or settings.ASSETS_PREFIX).rstrip("/")
+        uri = f"{prefix}/restored/{digest}-{uuid.uuid4().hex}.{file_type}"
         context.storage.write_file(uri, data)
         return uri
 

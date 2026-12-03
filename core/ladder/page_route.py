@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import logging
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -192,7 +193,9 @@ def run(context: DocumentContext, page_plan: PagePlan, parse_subset) -> ParseRes
     verdict = text_layer_route.analyse(context, context.drawing_verdicts)
 
     digest = hashlib.sha256(subset).hexdigest()[:16]
-    uri = f"{_asset_prefix(context)}page-route/{digest}.pdf"
+    # Случайный суффикс: файл удаляется после разбора, и повтор задачи по
+    # тому же документу не должен удалить вход другой, ещё идущей.
+    uri = f"{_asset_prefix(context)}page-route/{digest}-{uuid.uuid4().hex}.pdf"
     logger.info(
         "Постраничный маршрут %s: по слою стр. %s, в MinerU стр. %s",
         context.uri, page_plan.text_pages, page_plan.mineru_pages,
