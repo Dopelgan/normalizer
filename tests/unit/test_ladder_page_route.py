@@ -759,3 +759,7 @@ class TestStampOcr:
         monkeypatch.setattr(settings, "LADDER_PAGE_ROUTE", False)
         verdict = all_verdicts(one_page(_stamp_image))
         assert verdict.pages[0].route == "mineru" and not verdict.image_blocks
+
+
+def test_drawing_reason_mentioning_tables_is_drawing():
+    assert page_route.reason_code("признак чертежа: короткие отрезки вне таблиц") == "drawing"
