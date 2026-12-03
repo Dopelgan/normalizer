@@ -113,6 +113,14 @@ class Settings(BaseSettings):
     MINERU_TIMEOUT_PER_PAGE: int = 15
     MINERU_MODEL_CACHE: str = "/models/pdf-extract-kit"
     MINERU_BACKEND: str = "pipeline"
+    # Разбор через отдельный сервер модели (`mineru-openai-server --engine vllm`):
+    # mineru-api шлёт страницы на него бэкендом `vlm-http-client`. Замер на ПК
+    # 03.12: ~116 стр/мин против 45–57 у vlm-engine. Выключено по умолчанию;
+    # включается только вместе с адресом сервера. Адрес — только loopback,
+    # частная сеть или имя сервиса compose (mineru-api для такого режима
+    # запускается с --allow-public-http-client, наружу его не открывать).
+    MINERU_VLM_HTTP_CLIENT: bool = False
+    MINERU_VLM_SERVER_URL: str = ""
     MINERU_DEFAULT_LANG: str = "east_slavic"
     # Собирать ли для растра текстовый слой построчным распознаванием и
     # сшивать его с блоками MinerU. Стоит одного прохода Tesseract на

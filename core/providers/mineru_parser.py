@@ -530,9 +530,70 @@ class MinerUPrefetch:
             pass
 
 
+HTTP_CLIENT_BACKEND = "vlm-http-client"
+_warned_bad_server_url: set = set()
+
+
+def _server_url_allowed(url: str) -> bool:
+    """Адрес сервера модели: http(s), без учётных данных, и хост только
+    loopback, частная сеть или имя сервиса compose без точки.
+
+    mineru-api в режиме клиента запускается с --allow-public-http-client и сам
+    ходит по присланному адресу; чужой адрес из настроек — путь к SSRF.
+    """
+    from ipaddress import ip_address
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url.strip())
+        host = parts.hostname
+        parts.port  # noqa: B018 — проверка числа порта
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not host or parts.username or parts.password:
+        return False
+    if parts.query or parts.fragment:
+        return False
+    try:
+        addr = ip_address(host)
+    except ValueError:
+        # Имя: только служебное имя без точки (mineru-vllm) или localhost.
+        return host == "localhost" or re.fullmatch(r"[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?", host) is not None
+    return addr.is_loopback or (addr.is_private and not addr.is_link_local and not addr.is_unspecified)
+
+
+def _http_client_server_url() -> Optional[str]:
+    """Адрес сервера модели, если режим `vlm-http-client` включён и адрес
+    допустим; иначе None — и разбор идёт прежним MINERU_BACKEND."""
+    wants = settings.MINERU_VLM_HTTP_CLIENT or str(settings.MINERU_BACKEND or "").lower() == HTTP_CLIENT_BACKEND
+    if not wants:
+        return None
+    url = str(settings.MINERU_VLM_SERVER_URL or "").strip()
+    if url and _server_url_allowed(url):
+        return url.rstrip("/")
+    if url not in _warned_bad_server_url:
+        _warned_bad_server_url.add(url)
+        logger.error(
+            "MinerU: режим vlm-http-client без допустимого MINERU_VLM_SERVER_URL (%r) — "
+            "разбор идёт прежним бэкендом", url,
+        )
+    return None
+
+
+def _effective_backend() -> str:
+    """Бэкенд, который реально уходит в mineru-api."""
+    if _http_client_server_url():
+        return HTTP_CLIENT_BACKEND
+    name = str(settings.MINERU_BACKEND or "")
+    if name.lower() == HTTP_CLIENT_BACKEND:
+        # Клиент без адреса сервера mineru-api не выполнит; прежний прод — pipeline.
+        return "pipeline"
+    return name
+
+
 def _is_vlm(backend: Optional[str] = None) -> bool:
-    """VLM-бэкенд MinerU (оценок блоков не отдаёт); пусто — MINERU_BACKEND."""
-    name = str(backend or settings.MINERU_BACKEND or "").lower()
+    """VLM-бэкенд MinerU (оценок блоков не отдаёт); пусто — бэкенд запроса."""
+    name = str(backend or _effective_backend() or "").lower()
     return name.startswith("vlm")
 
 
@@ -982,8 +1043,11 @@ class MinerUParserProvider(DocumentParserProvider):
             "return_middle_json": "true",
             "return_images": "true",
             "lang_list": metadata.get("lang") or settings.MINERU_DEFAULT_LANG,
-            "backend": settings.MINERU_BACKEND,
+            "backend": _effective_backend(),
         }
+        server_url = _http_client_server_url()
+        if server_url:
+            data["server_url"] = server_url
         files = [("files", (filename, file_bytes, filetypes.mime_for(file_type)))]
 
         timeout = self._timeout_for(pages)
