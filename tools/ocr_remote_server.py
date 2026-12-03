@@ -28,14 +28,16 @@ os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 MAX_IMAGE_BYTES = 64 * 1024 * 1024
 _LANG = re.compile(r"[A-Za-z_]+(\+[A-Za-z_]+)*")
 _CONFIG = re.compile(r"--psm \d{1,2}( --tessdata-dir [A-Za-z0-9_./-]+)?")
-_workers = threading.BoundedSemaphore(max(1, int(os.environ.get("OCR_SERVER_WORKERS") or (os.cpu_count() or 2) // 2)))
+_WORKERS = int(os.environ.get("OCR_SERVER_WORKERS") or (os.cpu_count() or 2) // 2)
+_workers = threading.BoundedSemaphore(max(1, _WORKERS))
 
 app = FastAPI(title="normalizer-ocr-remote")
 
 
 def _authorize(authorization: str | None) -> None:
     token = os.environ.get("OCR_REMOTE_TOKEN") or ""
-    if token and not hmac.compare_digest(authorization or "", f"Bearer {token}"):
+    expected = f"Bearer {token}".encode()
+    if token and not hmac.compare_digest((authorization or "").encode(), expected):
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
@@ -54,9 +56,16 @@ async def ocr(
     _authorize(authorization)
     if mode not in ("data", "string") or not _LANG.fullmatch(lang) or not _CONFIG.fullmatch(config):
         raise HTTPException(status_code=400, detail="bad request")
-    raw = await request.body()
-    if len(raw) > MAX_IMAGE_BYTES:
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="image too large")
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="image too large")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
     try:
         page = Image.open(io.BytesIO(raw))
         page.load()

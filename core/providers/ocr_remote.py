@@ -22,6 +22,7 @@ import time
 from typing import Any, Dict, Optional
 
 import requests
+from celery.exceptions import SoftTimeLimitExceeded
 
 from core.config import settings
 
@@ -34,7 +35,8 @@ _lock = threading.Lock()
 _slots: Optional[threading.BoundedSemaphore] = None
 _slots_size = 0
 _unavailable_until = 0.0
-# Версия Tesseract удалённого сервиса по адресу: None — не совпала (сервис не используется).
+# Совпала ли версия Tesseract удалённого сервиса (по адресу); False — сервис не используется
+# до перезапуска воркера. Сбой самой проверки не запоминается.
 _checked: Dict[str, bool] = {}
 
 
@@ -74,8 +76,8 @@ def _same_tesseract(endpoint: str) -> bool:
     remote = str((response.json() or {}).get("tesseract") or "")
     same = bool(remote) and remote == _local_version()
     if not same:
-        logger.error("OCR_REMOTE_ENDPOINT: версия Tesseract %r не совпадает с местной — не используется",
-                     remote)
+        logger.error("OCR_REMOTE_ENDPOINT: версия Tesseract %r не совпадает с местной"
+                     " — не используется", remote)
     _checked[endpoint] = same
     return same
 
@@ -91,6 +93,8 @@ def _call(mode: str, image: Any, lang: str, config: str) -> Optional[Dict[str, A
     endpoint = _endpoint()
     if not endpoint or time.time() < _unavailable_until:
         return None
+    if "'" in config or '"' in config:
+        return None  # путь tessdata в кавычках сервис не примет — читаем здесь
     slot = _slot()
     if slot is None or not slot.acquire(blocking=False):
         return None  # удалённый сервис занят — страница читается здесь
@@ -104,25 +108,32 @@ def _call(mode: str, image: Any, lang: str, config: str) -> Optional[Dict[str, A
         )
         response.raise_for_status()
         return response.json()
-    except requests.ConnectionError as exc:
+    except SoftTimeLimitExceeded:
+        raise  # срок задачи важнее: страница не перечитывается локально
+    except (requests.ConnectionError, requests.Timeout) as exc:
+        # Обрыв или зависший ПК: иначе каждая следующая страница ждала бы таймаут.
         _unavailable_until = time.time() + UNAVAILABLE_TTL
         logger.warning("OCR_REMOTE_ENDPOINT недоступен (%s): %d с читаем локально",
                        type(exc).__name__, int(UNAVAILABLE_TTL))
         return None
     except Exception as exc:  # noqa: BLE001 — любой сбой удалённого чтения = чтение здесь
-        logger.warning("Удалённый OCR не удался (%s), страница читается локально", type(exc).__name__)
+        logger.warning("Удалённый OCR не удался (%s), страница читается локально",
+                       type(exc).__name__)
         return None
     finally:
         slot.release()
 
 
 def image_to_data(image: Any, *, lang: str, config: str) -> Optional[Dict[str, list]]:
-    """Ответ `pytesseract.image_to_data(..., output_type=DICT)` с удалённого сервиса; None — читать здесь."""
+    """Ответ `pytesseract.image_to_data(..., output_type=DICT)` с удалённого сервиса.
+
+    None — читать здесь.
+    """
     body = _call("data", image, lang, config)
     data = (body or {}).get("data")
     if not isinstance(data, dict):
         return None
-    lengths = {len(data.get(key) or []) if isinstance(data.get(key), list) else -1 for key in _DATA_KEYS}
+    lengths = {len(data[key]) if isinstance(data.get(key), list) else -1 for key in _DATA_KEYS}
     if len(lengths) != 1 or -1 in lengths:
         return None
     return data

@@ -185,6 +185,9 @@ NOT_IN_KEY: Tuple[str, ...] = (
     # только у разбора быстрого прохода (`cache_key`) — полный запрос того же
     # файла никогда не получает быстрый результат, а без флага ключ прежний.
     "LADDER_FAST_PASS", "FAST_PASS_DRAWING_OCR_MAX_PIXELS",
+    # Tesseract на удалённом CPU: где читается, а не что — сервис принимается
+    # только с той же версией Tesseract и тем же вызовом.
+    "OCR_REMOTE_ENDPOINT", "OCR_REMOTE_MAX_INFLIGHT", "OCR_REMOTE_TIMEOUT", "OCR_REMOTE_TOKEN",
 )
 
 _ROOT_MODULE = "core.ladder.router"

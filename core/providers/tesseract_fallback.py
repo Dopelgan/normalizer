@@ -586,9 +586,9 @@ class TesseractFallbackProvider:
         prepared = self._prepare(image, upscaled=max(image.width, image.height) > original_side)
         if prepared is not None:
             image = prepared.image
-        languages = ocr_model.languages(lang or self.lang)
-        config = f"--psm {psm}{ocr_model.tessdata_option()}"
         try:
+            languages = ocr_model.languages(lang or self.lang)
+            config = f"--psm {psm}{ocr_model.tessdata_option()}"
             # OCR_REMOTE_ENDPOINT: тот же вызов на удалённом CPU; None — читаем здесь.
             data = ocr_remote.image_to_data(image, lang=languages, config=config)
             if data is None:
@@ -706,9 +706,9 @@ class TesseractFallbackProvider:
         prepared = self._prepare(image, upscaled=max(image.width, image.height) > original_side)
         if prepared is not None:
             image = prepared.image
-        languages = ocr_model.languages(self.lang)
-        config = f"--psm {_page_psm()}{ocr_model.tessdata_option()}"
         try:
+            languages = ocr_model.languages(self.lang)
+            config = f"--psm {_page_psm()}{ocr_model.tessdata_option()}"
             text = ocr_remote.image_to_string(image, lang=languages, config=config)
             if text is not None:
                 return text

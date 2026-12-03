@@ -172,7 +172,8 @@ def _post(client, **fields):
 def test_server_answers_data_string_and_health(server):
     assert server.get("/health").json()["tesseract"] == "5.5.0"
     assert _post(server).json() == {"data": DATA}
-    assert _post(server, mode="string", config="--psm 3 --tessdata-dir /opt/tessdata").json() == {"text": "лист"}
+    answer = _post(server, mode="string", config="--psm 3 --tessdata-dir /opt/tessdata")
+    assert answer.json() == {"text": "лист"}
 
 
 @pytest.mark.parametrize("fields", [
@@ -193,3 +194,59 @@ def test_server_token(server, monkeypatch):
     monkeypatch.setenv("OCR_REMOTE_TOKEN", "secret")
     assert _post(server).status_code == 401
     assert server.get("/health", headers={"Authorization": "Bearer secret"}).status_code == 200
+
+
+# ------------------------------------------------------------------ замечания ревью
+
+
+def test_soft_time_limit_is_not_swallowed(monkeypatch):
+    from celery.exceptions import SoftTimeLimitExceeded
+
+    _on(monkeypatch)
+    with requests_mock.Mocker() as m:
+        m.get(URL + "/health", json={"tesseract": "5.5.0"})
+        m.post(URL + "/ocr", exc=SoftTimeLimitExceeded)
+        with pytest.raises(SoftTimeLimitExceeded):
+            ocr_remote.image_to_data(_page(), lang="rus", config="--psm 6")
+
+
+def test_timeout_pauses_remote(monkeypatch):
+    _on(monkeypatch)
+    with requests_mock.Mocker() as m:
+        m.get(URL + "/health", json={"tesseract": "5.5.0"})
+        m.post(URL + "/ocr", exc=requests.Timeout)
+        assert ocr_remote.image_to_data(_page(), lang="rus", config="--psm 6") is None
+        assert ocr_remote.image_to_data(_page(), lang="rus", config="--psm 6") is None
+        assert sum(r.method == "POST" for r in m.request_history) == 1
+
+
+def test_health_failure_is_not_remembered(monkeypatch):
+    _on(monkeypatch)
+    with requests_mock.Mocker() as m:
+        m.get(URL + "/health", [{"status_code": 503}, {"json": {"tesseract": "5.5.0"}}])
+        m.post(URL + "/ocr", json={"text": "лист"})
+        assert ocr_remote.image_to_string(_page(), lang="rus", config="--psm 6") is None
+        assert ocr_remote.image_to_string(_page(), lang="rus", config="--psm 6") == "лист"
+
+
+def test_quoted_config_reads_locally(monkeypatch):
+    _on(monkeypatch)
+    with requests_mock.Mocker() as m:
+        assert ocr_remote.image_to_data(
+            _page(), lang="rus", config='--psm 6 --tessdata-dir "/a b"') is None
+        assert m.call_count == 0
+
+
+def test_server_rejects_too_large(server, monkeypatch):
+    from tools import ocr_remote_server as module
+
+    monkeypatch.setattr(module, "MAX_IMAGE_BYTES", 10)
+    assert _post(server).status_code == 413
+
+
+def test_server_token_accepts_right_header(server, monkeypatch):
+    monkeypatch.setenv("OCR_REMOTE_TOKEN", "secret")
+    response = server.post("/ocr", params={"mode": "string", "lang": "rus", "config": "--psm 6"},
+                           content=_png(), headers={"Content-Type": "image/png",
+                                                    "Authorization": "Bearer secret"})
+    assert response.status_code == 200 and response.json() == {"text": "лист"}
