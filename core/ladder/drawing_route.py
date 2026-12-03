@@ -148,7 +148,10 @@ def phase1_keeps_ocr(metadata) -> bool:
     распознавания без уровня 5 не действует, и лист читает только Tesseract
     (выше FAST_PASS_DRAWING_OCR_MAX_PIXELS — после штампа и только без него).
     """
-    return bool(settings.DRAWING_TWO_PHASE and settings.LADDER_SKIP_OCR_ON_RASTER_DRAWING
+    # Режим без модели (DRAWING_DEFER_VLM) — та же первая фаза: лист моделью не читается,
+    # и распознавание растрового листа не пропускается.
+    return bool((settings.DRAWING_TWO_PHASE or settings.DRAWING_DEFER_VLM)
+                and settings.LADDER_SKIP_OCR_ON_RASTER_DRAWING
                 and (metadata or {}).get("drawing_phase") == "partial")
 
 

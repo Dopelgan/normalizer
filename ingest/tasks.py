@@ -700,6 +700,12 @@ def process_document(
         # первого приёма ревизии, LADDER_FAST_PASS): та же первая фаза плюс
         # пометка `fast_pass` — лестница режется до уровня 4.
         phase1_requested = drawing_phase in ("partial", FAST_PHASE) and settings.DRAWING_TWO_PHASE
+        # Режим без модели (DRAWING_DEFER_VLM): разбор по запросу RAG (с событием), и полный
+        # тоже, — первая фаза без вызовов модели; документ уходит "partial", и RAG ставит его
+        # в очередь полного чтения. Без события второй фазы никто не закажет (`ingest/api.py`):
+        # такой разбор идёт как прежде.
+        if settings.DRAWING_DEFER_VLM and event_id:
+            phase1_requested = True
         fast_requested = bool(phase1_requested and drawing_phase == FAST_PHASE and settings.LADDER_FAST_PASS)
         parse_metadata = (
             {**metadata, "drawing_phase": "partial", **({"fast_pass": True} if fast_requested else {})}

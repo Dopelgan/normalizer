@@ -235,6 +235,7 @@ class DrawingProcessor:
     # документа. `phase1_deferred` — итог для задачи: часть чтения моделью
     # отложена до второй фазы (листы прочитаны штампом, вырезки не читались).
     _phase1: bool = False
+    _defer_vlm: bool = False
     _fast_pass: bool = False
     phase1_deferred: bool = False
 
@@ -1124,7 +1125,11 @@ class DrawingProcessor:
         читается одним проходом штампа, текст лестницы остаётся в документе,
         вырезки MinerU и остальные проходы модели ждут второй фазы.
         """
-        self._phase1 = bool(settings.DRAWING_TWO_PHASE and phase in ("partial", "fast"))
+        self._phase1 = bool((settings.DRAWING_TWO_PHASE or settings.DRAWING_DEFER_VLM)
+                            and phase in ("partial", "fast"))
+        # Режим без модели (DRAWING_DEFER_VLM): первая фаза без прохода штампа, и
+        # ни один вызов модели не делается — всё ждёт полного чтения.
+        self._defer_vlm = bool(self._phase1 and settings.DRAWING_DEFER_VLM)
         # Быстрый проход (`phase="fast"`, LADDER_FAST_PASS) — частный случай
         # первой фазы: только штамп, область без разметки MinerU.
         self._fast_pass = bool(self._phase1 and phase == "fast" and settings.LADDER_FAST_PASS)
@@ -1157,6 +1162,7 @@ class DrawingProcessor:
             self._what_drawn_sheets = None
             self._phase1 = False
             self._fast_pass = False
+            self._defer_vlm = False
             self._drop_source_cache()
 
     def _enrich_fragments(
@@ -1295,7 +1301,7 @@ class DrawingProcessor:
             self._what_drawn_pass(result)
         if settings.DRAWING_RESCAN_POOR_OCR_PAGES and not self._phase1:
             result.extend(self._rescan_poor_pages(result, metadata))
-        if settings.DRAWING_STAMP_ALL_PAGES:
+        if settings.DRAWING_STAMP_ALL_PAGES and not self._defer_vlm:
             try:
                 result.extend(self._stamp_pages(result, metadata))
             except (SoftTimeLimitExceeded, deadline.Cancelled):
@@ -1716,6 +1722,12 @@ class DrawingProcessor:
         фаза. С DRAWING_PHASE1_TRANSCRIBE лист, у которого текста лестницы
         мало (плохой скан), читается и проходом «весь текст листа».
         """
+        if self._defer_vlm:
+            # Модель выключена (DRAWING_DEFER_VLM): штамп тоже ждёт полного чтения.
+            if pages:
+                self.phase1_deferred = True
+                logger.info("Режим без модели %s: листов %d — чтение отложено", source_uri, len(pages))
+            return []
         ladder_chars = _ladder_chars_by_page(fragments) if settings.DRAWING_PHASE1_TRANSCRIBE else {}
         sheets: List[Fragment] = []
         for page in pages:
