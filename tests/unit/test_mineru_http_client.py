@@ -79,6 +79,10 @@ def test_flag_without_url_falls_back_and_logs_once(parser, monkeypatch, caplog):
     "http://172.18.0.4:30000",
     "https://192.168.1.20:30000",
     "http://[::1]:30000",
+    "http://MINERU-VLLM:30000",
+    "http://[fd00::5]:30000",
+    "http://[::ffff:127.0.0.1]:30000",
+    "  http://mineru-vllm:30000  ",
 ])
 def test_internal_urls_allowed(url):
     assert mineru_parser._server_url_allowed(url)
@@ -96,6 +100,15 @@ def test_internal_urls_allowed(url):
     "http://127.0.0.1:30000/?x=1",
     "http://127.0.0.1:notaport",
     "http://mineru.vllm.evil:30000",
+    "http://2130706433:30000",
+    "http://134744072:30000",
+    "http://0x7f000001:30000",
+    "http://127.1:30000",
+    "http://0.1.2.3:30000",
+    "http://100.64.0.1:30000",
+    "http://mineru-vllm.:30000",
+    "http://[::ffff:8.8.8.8]:30000",
+    "http://[::ffff:169.254.169.254]:30000",
 ])
 def test_external_or_bad_urls_rejected(url):
     assert not mineru_parser._server_url_allowed(url)
@@ -122,3 +135,15 @@ def test_cache_key_only_when_flag_on(monkeypatch):
     monkeypatch.setattr(settings, "MINERU_VLM_HTTP_CLIENT", True)
     monkeypatch.setattr(settings, "MINERU_VLM_SERVER_URL", "http://mineru-vllm:30000")
     assert names <= set(result_cache.settings_snapshot())
+
+
+def test_is_vlm_explicit_backend_wins(monkeypatch):
+    monkeypatch.setattr(settings, "MINERU_VLM_HTTP_CLIENT", True)
+    monkeypatch.setattr(settings, "MINERU_VLM_SERVER_URL", "http://mineru-vllm:30000")
+    assert not mineru_parser._is_vlm("pipeline")
+
+
+def test_is_vlm_flag_with_bad_url_uses_backend_setting(monkeypatch):
+    monkeypatch.setattr(settings, "MINERU_VLM_HTTP_CLIENT", True)
+    monkeypatch.setattr(settings, "MINERU_VLM_SERVER_URL", "http://8.8.8.8:30000")
+    assert not mineru_parser._is_vlm()

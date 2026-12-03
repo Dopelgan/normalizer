@@ -533,8 +533,10 @@ class MinerUPrefetch:
 
 
 HTTP_CLIENT_BACKEND = "vlm-http-client"
-# Имя сервиса compose: без точки, то есть не внешний домен.
-_SERVICE_NAME = re.compile(r"[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?")
+# Имя сервиса compose: без точки (не внешний домен) и начинается с буквы —
+# иначе `2130706433` или `0x7f000001` резолвер прочтёт как IP-адрес.
+_SERVICE_NAME = re.compile(r"[a-z](?:[a-z0-9_-]{0,61}[a-z0-9])?")
+_NUMERIC_HOST = re.compile(r"0x[0-9a-f]+|\d+")
 _warned_bad_server_url: set = set()
 
 
@@ -559,10 +561,18 @@ def _server_url_allowed(url: str) -> bool:
         addr = ip_address(host)
     except ValueError:
         # Имя: только служебное имя без точки (mineru-vllm) или localhost.
+        if _NUMERIC_HOST.fullmatch(host):
+            return False
         return host == "localhost" or _SERVICE_NAME.fullmatch(host) is not None
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
     if addr.is_loopback:
         return True
-    return addr.is_private and not addr.is_link_local and not addr.is_unspecified
+    if addr.version == 4 and addr.packed[0] == 0:
+        return False
+    return (addr.is_private and not addr.is_link_local and not addr.is_unspecified
+            and not addr.is_reserved)
 
 
 def _http_client_server_url() -> Optional[str]:
