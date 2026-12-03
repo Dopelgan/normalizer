@@ -377,12 +377,47 @@ def _classify_pdf(context: DocumentContext) -> Classification:
 
     signals["layer_chars"] = layer.char_count()
 
+    route = None
+    from core.ladder import text_layer_route
+
+    if text_layer_route.enabled():
+        route = text_layer_route.analyse(context, verdicts)
+        signals["text_layer_route"] = {
+            "eligible": route.eligible,
+            "mineru_pages": route.mineru_pages,
+            "reason": route.reason,
+        }
+        if route.eligible and drawing_pages:
+            # Балл прежнего детектора набирают рамка и основная надпись,
+            # которые есть и у текстового документа по ГОСТ 2.105. Если по
+            # содержимому каждый лист — текст, документ чертежом не
+            # считается: иначе жанр `drawing` отправил бы его и в MinerU, и
+            # в чертёжную ветку.
+            signals["text_layer_route_demoted"] = drawing_pages
+            drawing_pages = []
+            signals["drawing_pages"] = []
+            signals["drawing_share"] = 0.0
+            mostly_drawings = False
+
     if mostly_drawings:
         genre = GENRE_DRAWING
     elif drawing_pages:
         genre = GENRE_MIXED
     else:
         genre = GENRE_MIXED if _looks_structured(context.data, signals) else GENRE_TEXT
+
+    if route is not None and genre != GENRE_DRAWING:
+        if route.eligible:
+            # Маршрут по слою (LADDER_TEXT_LAYER_ROUTE): структура документа —
+            # таблицы с линейной сеткой, и их собирает уровень 2. Других
+            # линий (рамка, штамп, линейки) MinerU не нужно.
+            genre = GENRE_MIXED if route.tables else GENRE_TEXT
+        elif route.needs_layout:
+            # Лист с признаками чертежа, картинкой с возможным текстом или
+            # сканом: слой его не прочтёт. Без флага текстовый документ
+            # кончался на уровне 2 и такой лист терял; жанр `mixed` требует
+            # структуры, и лестница поднимается до MinerU.
+            genre = GENRE_MIXED
 
     return Classification(source=SOURCE_VECTOR_TEXT, genre=genre, signals=signals)
 
