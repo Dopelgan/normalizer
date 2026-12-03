@@ -55,8 +55,24 @@ class PagePlan:
         """Маршрут по страницам — для отчёта лестницы и записи кэша."""
         routes = {page: ROUTE_TEXT for page in self.text_pages}
         routes.update({page: ROUTE_BLANK for page in self.blank_pages})
-        routes.update({page: ROUTE_MINERU for page in self.mineru_pages})
+        routes.update({page: f"{ROUTE_MINERU}:{reason_code(self.reasons.get(page, ''))}"
+                       for page in self.mineru_pages})
         return {str(page): routes[page] for page in sorted(routes)}
+
+
+_REASON_CODES = (
+    ("таблиц", "table"), ("формул", "formula"), ("чертеж", "drawing"), ("чертёж", "drawing"),
+    ("A3", "drawing"), ("не уверен", "drawing"), ("картинк", "image"), ("скан", "scan"),
+    ("графикой", "image"), ("повёрнут", "rotated"),
+)
+
+
+def reason_code(reason: str) -> str:
+    """Короткий код причины для `ladder.page_routes`: mineru:table, mineru:formula…"""
+    for marker, code in _REASON_CODES:
+        if marker in reason:
+            return code
+    return "other"
 
 
 def enabled() -> bool:
